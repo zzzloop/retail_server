@@ -1,0 +1,74 @@
+[
+  {
+    "product_id": "chips_red",
+    "name": "红色罐装薯片",
+    "aliases": [
+      "红色薯片",
+      "红罐薯片"
+    ],
+    "station_id": null,
+    "prompt": "Pick up a red can of potato chips.",
+    "image": null,
+    "theme": "red"
+  },
+  {
+    "product_id": "chips_blue",
+    "name": "蓝色罐装薯片",
+    "aliases": [
+      "蓝色薯片",
+      "蓝罐薯片"
+    ],
+    "station_id": null,
+    "prompt": "Pick up a blue can of potato chips.",
+    "image": null,
+    "theme": "blue"
+  },
+  {
+    "product_id": "chips_green",
+    "name": "绿色罐装薯片",
+    "aliases": [
+      "绿色薯片",
+      "绿罐薯片"
+    ],
+    "station_id": null,
+    "prompt": "Pick up a green can of potato chips.",
+    "image": null,
+    "theme": "green"
+  },
+  {
+    "product_id": "chips_yellow",
+    "name": "黄色罐装薯片",
+    "aliases": [
+      "黄色薯片",
+      "黄罐薯片"
+    ],
+    "station_id": null,
+    "prompt": "Pick up a yellow can of potato chips.",
+    "image": null,
+    "theme": "yellow"
+  },
+  {
+    "product_id": "water_soluble_c100",
+    "name": "水溶C100饮料",
+    "aliases": [
+      "水溶C100",
+      "C100"
+    ],
+    "station_id": null,
+    "prompt": "Pick up a Water-Soluble C100 drink.",
+    "image": null,
+    "theme": "citrus"
+  },
+  {
+    "product_id": "vitamin_drink",
+    "name": "维他命饮料",
+    "aliases": [
+      "维他命",
+      "维生素饮料"
+    ],
+    "station_id": null,
+    "prompt": "Pick up a vitamin drink.",
+    "image": null,
+    "theme": "violet"
+  }
+]

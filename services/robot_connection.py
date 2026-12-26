@@ -1,0 +1,120 @@
+import base64
+import binascii
+from threading import RLock
+from time import monotonic
+from uuid import uuid4
+
+from .task_manager import TERMINAL, TaskError, utc_now
+
+
+CAMERAS = ("head", "left_wrist", "right_wrist")
+CONFIRMATIONS = {"confirm_arrival", "confirm_pick", "confirm_handover"}
+
+
+class RobotConnection:
+    def __init__(self, tasks, timeout):
+        self.tasks = tasks
+        self.timeout = timeout
+        self.robot = None
+        self.last_seen = 0.0
+        self.previews = {}
+        self.lock = RLock()
+
+    def online_robot(self):
+        if self.robot and monotonic() - self.last_seen <= self.timeout:
+            return self.robot
+        return None
+
+    def sync(self, packet):
+        with self.lock:
+            worker_id = packet["worker_id"]
+            report = packet["task"]
+            task = self.tasks.task
+            current = self.online_robot()
+            if (self.tasks.active and worker_id != task["worker_id"]) or (
+                    current and current["worker_id"] != worker_id):
+                raise TaskError("另一台工控机已连接或仍持有活动订单")
+            if self.tasks.active and (packet["navigation_mode"] != task["navigation_mode"]
+                                      or packet["simulation"] != task["simulation"]):
+                raise TaskError("活动订单期间不能切换运行模式")
+
+            self.robot = {k: packet[k] for k in ("worker_id", "navigation_mode", "simulation",
+                                                  "available", "detail")}
+            self.last_seen = monotonic()
+            if "previews" in packet:
+                self.previews = self._decode_previews(packet["previews"])
+
+            reply = {"assignment": None, "controls": [], "terminal_ack": None, "accepted": True}
+            if report:
+                if not task or report["task_id"] != task["task_id"] or worker_id != task["worker_id"]:
+                    reply["accepted"] = False
+                    # A restarted server can acknowledge completed recovery without claiming a task.
+                    if report["phase"] in TERMINAL:
+                        reply["terminal_ack"] = report["task_id"]
+                    return reply
+                self.tasks.apply(report)
+                if report["phase"] in TERMINAL:
+                    reply["terminal_ack"] = report["task_id"]
+            elif self.tasks.active and task["phase"] == "QUEUED":
+                reply["assignment"] = self.tasks.assignment()
+            elif self.tasks.active:
+                reply["accepted"] = False
+
+            if self.tasks.active:
+                reply["controls"] = list(task["controls"])
+            return reply
+
+    def status(self, admin=False):
+        with self.lock:
+            robot = self.online_robot()
+            data = {
+                "connected": robot is not None,
+                "available": bool(robot and robot["available"] and not self.tasks.active),
+                "simulation": robot["simulation"] if robot else None,
+                "task": self.tasks.customer_task(),
+            }
+            if admin:
+                data["robot"] = self.robot
+                data["task"] = self.tasks.admin_task()
+                data["cameras"] = [name for name in CAMERAS if robot and name in self.previews]
+            return data
+
+    def control(self, task_id, command, gate_id, station_id):
+        with self.lock:
+            task = self.tasks.task
+            if not self.online_robot() or not self.tasks.active or task["task_id"] != task_id:
+                raise TaskError("当前任务已结束、变更，或机器人未连接。")
+            if command in CONFIRMATIONS:
+                wait = task.get("wait")
+                if not wait or command != wait["command"] or gate_id != wait["gate_id"]:
+                    raise TaskError("确认窗口已变更，请核对最新任务阶段。")
+                if station_id != wait.get("station_id"):
+                    raise TaskError("确认的站点与当前目标不一致。")
+            elif command == "pause" and task["phase"] == "PAUSED":
+                raise TaskError("机器人已暂停。")
+
+            for pending in task["controls"]:
+                if pending["action"] == command and pending["gate_id"] == gate_id:
+                    return pending
+            entry = {"command_id": uuid4().hex, "task_id": task_id, "action": command,
+                     "gate_id": gate_id, "station_id": station_id, "requested_at": utc_now()}
+            task["controls"].append(entry)
+            return entry
+
+    def _decode_previews(self, previews):
+        result = {}
+        for name in CAMERAS:
+            encoded = previews.get(name)
+            if not encoded or len(encoded) > 280_000:
+                continue
+            try:
+                data = base64.b64decode(encoded, validate=True)
+            except (ValueError, binascii.Error):
+                continue
+            if data.startswith(b"\xff\xd8") and data.endswith(b"\xff\xd9"):
+                result[name] = data
+        return result
+
+    def camera(self, name):
+        with self.lock:
+            return self.previews.get(name) if self.online_robot() else None

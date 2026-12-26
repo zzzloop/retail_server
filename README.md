@@ -1,0 +1,45 @@
+# 机器人零售服务器
+
+服务器提供顾客页面、管理员页面、Qwen 意图解析、商品配置和订单记录。使用 Python 3.10+，从本目录运行。
+
+工控机程序见 [retail_robot](https://github.com/zzzloop/retail_robot)。
+
+    python -m pip install -r requirements.txt
+    python main.py
+
+默认端口为 8080。启动终端会打印访问地址和本次生成的管理员口令。管理员用户名默认是 admin。顾客页面位于首页，管理员页面位于 /admin。工控机在运行且可接单时才可提交订单。
+
+## Qwen 模型放置和启动
+
+推荐把完整的 Hugging Face 格式 Qwen3-4B 模型放在服务器的 retail_server/models/Qwen3-4B/。该目录应直接包含模型的 config.json、tokenizer 文件和权重文件。模型已经放在服务器其他位置时，直接在启动命令中使用其绝对路径。
+
+在服务器准备支持 Qwen 的 vLLM 环境。从 retail_server 目录启动模型服务。
+
+    vllm serve ./models/Qwen3-4B --served-model-name Qwen3-4B --host 127.0.0.1 --port 8001
+
+将 config.yaml 的 llm_mode 设为 qwen。qwen.model 需要匹配 --served-model-name，qwen.url 默认指向 http://127.0.0.1:8001/v1/chat/completions。若使用自己的 OpenAI 兼容服务，填写实际接口和模型名，并确保服务支持 JSON 对象输出。disable_thinking 用于支持该参数的 Qwen 模板。若接口需要鉴权，设置 RETAIL_QWEN_API_KEY。直接点选商品由商品 ID 创建订单。
+
+## π0.5
+
+使用服务器已有的 OpenPI 环境和已验证的策略启动方式。π0.5 服务在独立进程中常驻，模型权重留在服务器上。使用标准 OpenPI 启动脚本时，在 OpenPI 项目目录运行，替换实际策略配置名和 checkpoint 路径。
+
+    uv run scripts/serve_policy.py --port 8000 policy:checkpoint --policy.config=YOUR_CONFIG --policy.dir=/path/to/checkpoint
+
+工控机的 vla.host 和 vla.port 指向该推理进程。工控机项目的 README 说明输入字段、相机和控制器接口。
+
+## 商品和局域网部署
+
+- 在 products.json 填写实测货架 station_id，取值 shelf_1、shelf_2、shelf_3。保留 null 的商品无法创建实机订单。模拟使用 config.yaml 的 mock_stations。
+- 把商品照片放在 web/images/，将对应商品的 image 填为文件名。留空时网页显示对应商品的包装示意图。
+- 可分别复制 retail_server 和 retail_robot。保持服务器 host 为 0.0.0.0，在服务器防火墙中允许实验室网段访问 8080，并将工控机的 server_url 改为实际局域网 IP。手机连接同一局域网后访问 http://服务器IP:8080/。
+- 跨机器通信需要在两侧配置同一个新的 robot_token，或为两个进程配置相同的 RETAIL_ROBOT_TOKEN 环境变量。默认令牌仅用于本机 Mock 联调。
+- 管理页面使用 HTTP Basic。可通过 RETAIL_ADMIN_PASSWORD 或 config.yaml 配置口令。HTTP 下凭据通过局域网传输，应在实验室可信网段使用，跨网段访问可由 HTTPS 反向代理处理。
+- 可通过 python main.py --config config.local.yaml 启动本地配置副本。服务以单进程运行，运行态订单保存在内存中。
+
+## 控制、日志和故障恢复
+
+管理员的确认操作与订单 ID、当前确认窗口和站点绑定。暂停会停止任务推进并保持，现场检查后可取消本单。控制台提供运行阶段、推理请求耗时、最近事件和已接入的相机画面。
+
+records/orders.jsonl 每个终态订单写入一行，包括原始输入、实际发出的 VLA 指令、导航模式、模拟或实机标识、抓取起止时间、推理轮次耗时、总耗时、人工操作和结果。推理耗时为工控机观测到的单次请求耗时，包含传输和等待。中止中的推理以客户端实际等待时间记录。
+
+工控机掉线时，服务器保留其活动订单归属，避免给另一实例重复派单。原工控机继续运行并恢复通信后会上报故障结果。如果原工控机进程无法恢复，先由现场操作员确认驻停、机械臂保持及商品状态，再重启两个应用。服务器重启会清除内存中的活动订单，已落盘记录仍保留。

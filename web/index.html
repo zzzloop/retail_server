@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>机器人零售站</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body data-page="customer">
+  <header class="site-header">
+    <div class="shell header-row">
+      <a class="wordmark" href="./"><span class="brand-mark" aria-hidden="true"></span>机器人零售站</a>
+      <span id="connection" class="connection" role="status">正在连接</span>
+    </div>
+  </header>
+  <main class="shell customer">
+    <section class="intro" aria-labelledby="welcome-title">
+      <h1 id="welcome-title">今天想拿点什么？</h1>
+      <p>选一件商品下单，机器人会把它带回前台。</p>
+    </section>
+    <div class="customer-layout">
+      <form id="order-form" class="catalog" aria-label="商品下单">
+        <div id="products" class="product-grid" aria-label="可选商品"></div>
+        <p id="catalog-error" class="hint issue" hidden></p>
+        <div class="order-box">
+          <label for="order-text">也可以告诉机器人你想要什么</label>
+          <textarea id="order-text" name="order-text" rows="2" maxlength="300" placeholder="例如：帮我拿一罐蓝色薯片"></textarea>
+          <div class="order-footer">
+            <span id="selection" class="hint">每单一件商品</span>
+            <button id="submit" class="primary" type="submit" disabled>确认下单 <span aria-hidden="true">→</span></button>
+          </div>
+          <p id="order-notice" class="notice" role="status" hidden></p>
+        </div>
+      </form>
+      <aside class="task-card" aria-labelledby="progress-title">
+        <h2 id="progress-title">订单进度</h2>
+        <div id="task-item" class="task-item">暂无订单</div>
+        <ol id="steps" class="steps">
+          <li>正在前往货架</li>
+          <li>正在抓取商品</li>
+          <li>正在返回前台</li>
+          <li>正在交付商品</li>
+          <li>任务完成</li>
+        </ol>
+        <p id="task-notice" class="notice" role="status" hidden></p>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

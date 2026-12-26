@@ -1,0 +1,286 @@
+"use strict";
+
+const $ = (selector) => document.querySelector(selector);
+const terminal = new Set(["DONE", "FAILED", "CANCELLED"]);
+const modes = { mock: "模拟导航", manual: "人工遥控", external: "外接自动导航" };
+const stations = { counter: "前台 A", shelf_1: "货架 B1", shelf_2: "货架 B2", shelf_3: "货架 B3" };
+const phases = {
+  QUEUED: "等待接单", NAV_TO_SHELF: "前往货架", CONFIRM_BASE_STOPPED: "确认底盘驻停",
+  VLA_PICK: "抓取商品", VERIFY_PICK: "复核抓取结果", ARM_TRANSPORT_HOLD: "运输姿态保持",
+  NAV_TO_COUNTER: "返回前台", PRODUCT_HANDOVER: "交付商品", WAITING_OPERATOR: "等待操作员",
+  PAUSED: "已暂停", DONE: "已完成", FAILED: "失败", CANCELLED: "已取消",
+};
+
+async function api(path, options, timeoutMs = 5000) {
+  const abort = new AbortController();
+  const timeout = setTimeout(() => abort.abort(), timeoutMs);
+  try {
+    const response = await fetch(path, { cache: "no-store", ...options, signal: abort.signal });
+    const result = await response.json();
+    if (!response.ok) {
+      const detail = result.detail;
+      const message = typeof detail === "string" ? detail : detail?.message;
+      throw new Error(message || "当前请求未完成，请稍后再试。");
+    }
+    return result;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+function put(node, value) {
+  if (node.textContent !== value) node.textContent = value;
+}
+
+function notice(node, value, error = false) {
+  put(node, value || "");
+  node.hidden = !value;
+  node.classList.toggle("issue", error);
+}
+
+function connection(data) {
+  const node = $("#connection");
+  const active = data.task && !terminal.has(data.task.phase);
+  node.dataset.state = data.connected ? "online" : "offline";
+  let label = "机器人离线";
+  if (data.connected) {
+    label = data.available ? "机器人可接单" : active ? "机器人执行中" : "机器人在线 · 暂不可接单";
+    if (data.simulation) label += " · 模拟";
+  }
+  put(node, label);
+}
+
+function poll(path, render) {
+  async function refresh() {
+    try {
+      render(await api(path));
+    } catch {
+      render({ connected: false, available: false });
+    } finally {
+      setTimeout(refresh, 1000);
+    }
+  }
+  refresh();
+}
+
+function progress(task) {
+  put($("#task-item"), task?.product_name || "暂无订单");
+  document.querySelectorAll("#steps li").forEach((li, i) => {
+    const step = task?.step || 0;
+    li.classList.toggle("active", step === i + 1);
+    li.classList.toggle("done", step > i + 1 || task?.phase === "DONE");
+    if (step === i + 1) li.setAttribute("aria-current", "step");
+    else li.removeAttribute("aria-current");
+  });
+  const error = task?.phase === "FAILED" || task?.phase === "CANCELLED";
+  const manual = task?.phase === "WAITING_OPERATOR" || task?.phase === "PAUSED";
+  const message = manual ? phases[task.phase] : task?.message;
+  notice($("#task-notice"), message, error);
+}
+
+function productCard(product, choose) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "product";
+  button.dataset.theme = product.theme;
+  button.dataset.product = product.product_id;
+  button.setAttribute("aria-pressed", "false");
+  const art = document.createElement("span");
+  art.className = "product-art";
+  art.setAttribute("aria-hidden", "true");
+  const illustration = document.createElement("span");
+  const chips = product.product_id.startsWith("chips_");
+  illustration.className = chips ? "package" : "package bottle";
+  const badge = document.createElement("span");
+  badge.className = "package-label";
+  badge.textContent = chips ? "薯片" : product.product_id === "water_soluble_c100" ? "C100" : "维他";
+  illustration.append(badge);
+  art.append(illustration);
+  if (product.image) {
+    const img = document.createElement("img");
+    img.alt = "";
+    img.addEventListener("load", () => { illustration.hidden = true; });
+    img.addEventListener("error", () => { img.hidden = true; illustration.hidden = false; });
+    img.src = product.image;
+    art.append(img);
+  }
+  const name = document.createElement("span");
+  name.className = "product-name";
+  name.textContent = product.name;
+  button.append(art, name);
+  button.addEventListener("click", () => choose(product));
+  return button;
+}
+
+function customer() {
+  let selected = null;
+  let online = false;
+  let sending = false;
+  const input = $("#order-text");
+  const submit = $("#submit");
+  const output = $("#order-notice");
+
+  function selection() {
+    document.querySelectorAll(".product").forEach((card) => {
+      card.setAttribute("aria-pressed", String(card.dataset.product === selected?.product_id));
+    });
+    put($("#selection"), selected ? selected.name : "每单一件商品");
+    submit.disabled = sending || !online || (!selected && !input.value.trim());
+  }
+
+  function choose(product) {
+    selected = selected?.product_id === product.product_id ? null : product;
+    input.value = "";
+    notice(output, "");
+    selection();
+  }
+
+  api("api/products").then((products) => {
+    $("#products").replaceChildren(...products.map((p) => productCard(p, choose)));
+  }).catch(() => { notice($("#catalog-error"), "商品加载失败，请刷新页面。", true); });
+
+  input.addEventListener("input", () => {
+    selected = null;
+    notice(output, "");
+    selection();
+  });
+
+  $("#order-form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (sending || !online) return;
+    const body = selected ? { product_id: selected.product_id } : { text: input.value.trim() };
+    if (!body.product_id && !body.text) return;
+    sending = true;
+    selection();
+    notice(output, "正在提交订单…");
+    try {
+      const task = await api("api/orders", {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      }, 25000);
+      progress(task);
+      online = false;
+      selected = null;
+      input.value = "";
+      notice(output, "订单已提交。");
+    } catch (error) {
+      notice(output, error.name === "AbortError" ? "提交超时，请查看订单进度。" : error.message, true);
+    } finally {
+      sending = false;
+      selection();
+    }
+  });
+
+  poll("api/status", (data) => {
+    connection(data);
+    online = data.available;
+    if ("task" in data) progress(data.task);
+    selection();
+  });
+}
+
+function admin() {
+  let latest = {};
+  let pending = false;
+  let dispatched = "";
+  const controls = [...document.querySelectorAll("[data-control]")];
+  const output = $("#control-notice");
+
+  function updateButtons() {
+    const task = latest.task;
+    const active = latest.connected && task && !terminal.has(task.phase);
+    const currentKey = task ? task.task_id + "/" + task.phase + "/" + (task.wait?.gate_id || "") : "";
+    for (const button of controls) {
+      const action = button.dataset.control;
+      const ready = action === "pause" ? task?.phase !== "PAUSED" :
+        action === "cancel" || task?.wait?.command === action;
+      button.disabled = !active || !ready || pending || dispatched === currentKey + "/" + action;
+    }
+  }
+
+  for (const button of controls) {
+    button.addEventListener("click", async () => {
+      const task = latest.task;
+      if (!task || button.disabled) return;
+      const action = button.dataset.control;
+      const gate = action.startsWith("confirm_") ? task.wait : null;
+      pending = true;
+      updateButtons();
+      try {
+        await api("api/admin/control", {
+          method: "POST",
+          headers: { "Content-Type": "application/json", "X-Retail-Admin": "1" },
+          body: JSON.stringify({ task_id: task.task_id, action, gate_id: gate?.gate_id, station_id: gate?.station_id }),
+        });
+        dispatched = task.task_id + "/" + task.phase + "/" + (task.wait?.gate_id || "") + "/" + action;
+        notice(output, "指令已提交，等待工控机处理。");
+      } catch (error) {
+        notice(output, error.message, true);
+      } finally {
+        pending = false;
+        updateButtons();
+      }
+    });
+  }
+
+  const cameraFrames = [...document.querySelectorAll("[data-camera]")];
+  for (const box of cameraFrames) {
+    const image = box.querySelector("img");
+    const label = box.querySelector("span");
+    image.addEventListener("load", () => { image.hidden = false; label.hidden = true; });
+    image.addEventListener("error", () => { image.hidden = true; label.hidden = false; });
+  }
+  let logKey = "";
+  poll("api/admin/status", (data) => {
+    latest = data;
+    connection(data);
+    const task = data.task;
+    const vla = task?.inference_ms || [];
+    put($("#robot-mode"), data.robot ? (data.robot.simulation ? "模拟" : "实机") : "—");
+    put($("#nav-mode"), modes[data.robot?.navigation_mode] || "—");
+    put($("#admin-product"), task?.product_name || "—");
+    put($("#station"), stations[task?.target || task?.station_id] || "—");
+    put($("#phase"), phases[task?.phase] || "待机");
+    put($("#prompt"), task?.prompt || "—");
+    put($("#timing"), vla.length ? vla.at(-1).toFixed(0) + " / " +
+      (vla.reduce((total, value) => total + value, 0) / vla.length).toFixed(0) + " ms" : "—");
+    put($("#gate-detail"), task?.wait?.label || "当前无待确认操作。");
+    notice($("#phase-detail"), task?.record_error || task?.error || task?.message || data.robot?.detail,
+      Boolean(task?.error || task?.record_error));
+    const key = (task?.task_id || "") + "/" + (task?.sequence ?? "");
+    if (key !== logKey) {
+      logKey = key;
+      const events = [...(task?.events || [])].reverse();
+      const logs = events.map((event) => {
+        const li = document.createElement("li");
+        const time = document.createElement("time");
+        time.dateTime = event.at;
+        time.textContent = new Date(event.at).toLocaleTimeString("zh-CN", { hour12: false });
+        const text = document.createElement("span");
+        text.textContent = event.message;
+        li.append(time, text);
+        return li;
+      });
+      if (!logs.length) {
+        const empty = document.createElement("li");
+        empty.textContent = "等待任务事件";
+        logs.push(empty);
+      }
+      $("#logs").replaceChildren(...logs);
+    }
+    for (const box of cameraFrames) {
+      const name = box.dataset.camera;
+      const image = box.querySelector("img");
+      if (data.cameras?.includes(name)) {
+        image.src = "api/admin/cameras/" + name + "?at=" + Date.now();
+      } else {
+        image.removeAttribute("src");
+        image.hidden = true;
+        box.querySelector("span").hidden = false;
+      }
+    }
+    updateButtons();
+  });
+}
+
+if (document.body.dataset.page === "admin") admin();
+else customer();

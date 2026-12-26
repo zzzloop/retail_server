@@ -1,0 +1,217 @@
+import argparse
+import os
+import secrets
+import socket
+from pathlib import Path
+from typing import Annotated, Literal
+
+import uvicorn
+import yaml
+from fastapi import Depends, FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse, Response
+from fastapi.security import HTTPBasic, HTTPBasicCredentials
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from services.llm import IntentError, MockLLM, QwenLLM
+from services.robot_connection import RobotConnection
+from services.task_manager import TaskError, TaskManager, load_products
+
+
+ROOT = Path(__file__).resolve().parent
+WEB = ROOT / "web"
+LOCAL_TOKEN = "local-demo-robot"
+NO_CACHE = {"Cache-Control": "no-store"}
+
+
+class Order(BaseModel):
+    product_id: str | None = Field(default=None, max_length=80)
+    text: str | None = Field(default=None, max_length=300)
+    quantity: int = Field(default=1, strict=True, ge=1)
+
+
+class Report(BaseModel):
+    task_id: str
+    sequence: int
+    phase: Literal["NAV_TO_SHELF", "CONFIRM_BASE_STOPPED", "VLA_PICK", "VERIFY_PICK",
+                   "ARM_TRANSPORT_HOLD", "NAV_TO_COUNTER", "PRODUCT_HANDOVER", "DONE",
+                   "PAUSED", "FAILED", "CANCELLED", "WAITING_OPERATOR"]
+    step: int = Field(ge=0, le=5)
+    message: str
+    target: str | None = None
+    wait: dict | None = None
+    error: str | None = None
+    prompt_sent: str | None = None
+    pick_started_at: str | None = None
+    pick_ended_at: str | None = None
+    pick_verification: str | None = None
+    safe_recovered: bool | None = None
+    inference_ms: list[float] = Field(default_factory=list)
+    events: list[dict] = Field(default_factory=list)
+    operator_actions: list[dict] = Field(default_factory=list)
+    ack_controls: list[str] = Field(default_factory=list)
+
+
+class RobotPacket(BaseModel):
+    worker_id: str = Field(min_length=8, max_length=64)
+    navigation_mode: Literal["mock", "manual", "external"]
+    simulation: bool
+    available: bool
+    detail: str = ""
+    task: Report | None = None
+    previews: dict[str, str] = Field(default_factory=dict)
+
+
+class Control(BaseModel):
+    task_id: str
+    action: Literal["confirm_arrival", "confirm_pick", "confirm_handover", "pause", "cancel"]
+    gate_id: str | None = None
+    station_id: str | None = None
+
+
+def create_app(config):
+    catalog = load_products(ROOT / "products.json")
+    records = ROOT / config["records_file"]
+    manager = TaskManager(catalog, config["mock_stations"], records)
+    connection = RobotConnection(manager, config["robot_timeout_seconds"])
+    mode = config["llm_mode"]
+    if mode not in {"mock", "qwen"}:
+        raise ValueError("llm_mode 必须为 mock 或 qwen")
+    llm = MockLLM(catalog) if mode == "mock" else QwenLLM(config["qwen"], catalog)
+    robot_token = os.getenv("RETAIL_ROBOT_TOKEN") or config["robot_token"]
+    admin_user = config["admin_user"]
+    admin_password = os.getenv("RETAIL_ADMIN_PASSWORD") or config["admin_password"]
+    generated_password = None
+    if not admin_password:
+        generated_password = admin_password = secrets.token_urlsafe(14)
+    if not robot_token:
+        raise ValueError("请配置 robot_token")
+    basic = HTTPBasic(realm="Retail Robot")
+    app = FastAPI(title="机器人零售 Demo", docs_url=None, redoc_url=None, openapi_url=None)
+    app.state.generated_admin_password = generated_password
+    app.mount("/images", StaticFiles(directory=WEB / "images"), name="images")
+
+    def admin_auth(credentials: Annotated[HTTPBasicCredentials, Depends(basic)]):
+        user_ok = secrets.compare_digest(credentials.username.encode(), admin_user.encode())
+        pass_ok = secrets.compare_digest(credentials.password.encode(), admin_password.encode())
+        if not (user_ok and pass_ok):
+            raise HTTPException(401, "管理员验证失败", headers={"WWW-Authenticate": 'Basic realm="Retail Robot"'})
+
+    def robot_auth(request: Request, x_robot_token: Annotated[str, Header()] = ""):
+        host = request.client.host if request.client else ""
+        if robot_token == LOCAL_TOKEN and host not in {"127.0.0.1", "::1"}:
+            raise HTTPException(403, "跨机器连接请先配置独立的机器人令牌")
+        if not secrets.compare_digest(x_robot_token.encode(), robot_token.encode()):
+            raise HTTPException(401, "机器人令牌无效")
+
+    @app.exception_handler(TaskError)
+    async def task_error(request, exc):
+        return JSONResponse({"detail": str(exc)}, status_code=exc.status)
+
+    @app.get("/")
+    def customer_page():
+        return FileResponse(WEB / "index.html")
+
+    @app.get("/admin", dependencies=[Depends(admin_auth)])
+    def admin_page():
+        return FileResponse(WEB / "admin.html", headers=NO_CACHE)
+
+    @app.get("/style.css")
+    def stylesheet():
+        return FileResponse(WEB / "style.css")
+
+    @app.get("/app.js")
+    def javascript():
+        return FileResponse(WEB / "app.js")
+
+    @app.get("/api/products")
+    def products():
+        return [
+            {"product_id": p["product_id"], "name": p["name"], "theme": p["theme"],
+             "image": "images/" + p["image"] if p.get("image") else None}
+            for p in catalog.values()
+        ]
+
+    @app.get("/api/status")
+    def status(response: Response):
+        response.headers.update(NO_CACHE)
+        return connection.status()
+
+    @app.post("/api/orders", status_code=201)
+    def order(body: Order):
+        text = (body.text or "").strip()
+        if bool(body.product_id) == bool(text):
+            raise HTTPException(422, "请选择一件商品，或者输入自然语言订单。")
+        if body.quantity != 1:
+            raise HTTPException(422, "当前每单只支持一件商品。")
+        with connection.lock:
+            robot = connection.online_robot()
+            if manager.active:
+                raise TaskError("机器人正在执行订单，请稍后再试。")
+            if not robot or not robot["available"]:
+                raise TaskError("机器人当前不可接单。", 503)
+        try:
+            product_id = body.product_id or llm.parse(text)
+        except IntentError as exc:
+            status_code = 502 if exc.code in {"model_unavailable", "invalid_model_response"} else 422
+            raise HTTPException(status_code, {"message": str(exc), "code": exc.code}) from exc
+        with connection.lock:
+            return manager.create(product_id, text or catalog.get(product_id, {}).get("name", ""), connection.online_robot())
+
+    @app.get("/api/admin/status", dependencies=[Depends(admin_auth)])
+    def admin_status(response: Response):
+        response.headers.update(NO_CACHE)
+        return connection.status(admin=True)
+
+    @app.post("/api/admin/control", dependencies=[Depends(admin_auth)])
+    def control(body: Control, x_retail_admin: Annotated[str, Header()] = ""):
+        if x_retail_admin != "1":
+            raise HTTPException(403, "请从管理员页面提交控制请求")
+        return connection.control(body.task_id, body.action, body.gate_id, body.station_id)
+
+    @app.get("/api/admin/cameras/{name}", dependencies=[Depends(admin_auth)])
+    def camera(name: str):
+        data = connection.camera(name)
+        if data is None:
+            raise HTTPException(404, "当前无相机预览")
+        return Response(data, media_type="image/jpeg", headers=NO_CACHE)
+
+    @app.post("/api/robot/sync", dependencies=[Depends(robot_auth)])
+    def sync(body: RobotPacket):
+        if not body.simulation and robot_token == LOCAL_TOKEN:
+            raise HTTPException(403, "真实模式需要独立的机器人令牌")
+        packet = body.model_dump(exclude={"previews"})
+        if "previews" in body.model_fields_set:
+            packet["previews"] = body.previews
+        return connection.sync(packet)
+
+    return app
+
+
+def print_addresses(host, port):
+    if host == "0.0.0.0":
+        candidates = {"127.0.0.1"}
+        try:
+            candidates.update(socket.gethostbyname_ex(socket.gethostname())[2])
+        except OSError:
+            pass
+    else:
+        candidates = {host}
+    for address in sorted(candidates):
+        print(f"顾客 http://{address}:{port}/   管理 http://{address}:{port}/admin", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="启动机器人零售服务器")
+    parser.add_argument("--config", type=Path, default=ROOT / "config.yaml")
+    args = parser.parse_args()
+    config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    app = create_app(config)
+    print_addresses(config["host"], config["port"])
+    if app.state.generated_admin_password:
+        print(f"管理员账号 {config['admin_user']}，本次启动口令 {app.state.generated_admin_password}", flush=True)
+    uvicorn.run(app, host=config["host"], port=config["port"], proxy_headers=False)
+
+
+if __name__ == "__main__":
+    main()
