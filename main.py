@@ -79,6 +79,7 @@ def create_app(config):
         raise ValueError("llm_mode 必须为 mock 或 qwen")
     llm = MockLLM(catalog) if mode == "mock" else QwenLLM(config["qwen"], catalog)
     robot_token = os.getenv("RETAIL_ROBOT_TOKEN") or config["robot_token"]
+    robot_allowed_ip = config.get("robot_allowed_ip")
     admin_user = config["admin_user"]
     admin_password = os.getenv("RETAIL_ADMIN_PASSWORD") or config["admin_password"]
     generated_password = None
@@ -99,6 +100,8 @@ def create_app(config):
 
     def robot_auth(request: Request, x_robot_token: Annotated[str, Header()] = ""):
         host = request.client.host if request.client else ""
+        if robot_allowed_ip and host != robot_allowed_ip:
+            raise HTTPException(403, "该地址不是已配置的工控机")
         if robot_token == LOCAL_TOKEN and host not in {"127.0.0.1", "::1"}:
             raise HTTPException(403, "跨机器连接请先配置独立的机器人令牌")
         if not secrets.compare_digest(x_robot_token.encode(), robot_token.encode()):

@@ -17,7 +17,7 @@
 
     vllm serve ./models/Qwen3-4B --served-model-name Qwen3-4B --host 127.0.0.1 --port 8001
 
-将 config.yaml 的 llm_mode 设为 qwen。qwen.model 需要匹配 --served-model-name，qwen.url 默认指向 http://127.0.0.1:8001/v1/chat/completions。若使用自己的 OpenAI 兼容服务，填写实际接口和模型名，并确保服务支持 JSON 对象输出。disable_thinking 用于支持该参数的 Qwen 模板。若接口需要鉴权，设置 RETAIL_QWEN_API_KEY。直接点选商品由商品 ID 创建订单。
+将当前使用的配置文件中的 llm_mode 设为 qwen。qwen.model 需要匹配 --served-model-name，qwen.url 默认指向 http://127.0.0.1:8001/v1/chat/completions。若使用自己的 OpenAI 兼容服务，填写实际接口和模型名，并确保服务支持 JSON 对象输出。disable_thinking 用于支持该参数的 Qwen 模板。若接口需要鉴权，设置 RETAIL_QWEN_API_KEY。直接点选商品由商品 ID 创建订单。
 
 ## π0.5
 
@@ -27,11 +27,16 @@
 
 工控机的 vla.host 和 vla.port 指向该推理进程。工控机项目的 README 说明输入字段、相机和控制器接口。
 
-## 商品和局域网部署
+## 实验室局域网部署
+
+config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:8080，并将工控机任务接口限定为来自 192.168.50.120 的连接。先在两个进程的环境中设置同一个自定义的 RETAIL_ROBOT_TOKEN，再分别从各项目目录运行。
+
+    python main.py --config config.lan.yaml
+
+手机连接实验室 Wi-Fi 后打开 http://192.168.50.227:8080/。管理员入口为 http://192.168.50.227:8080/admin。防火墙如限制入站，请在服务器上允许实验室网段访问 TCP 8080。
 
 - 在 products.json 填写实测货架 station_id，取值 shelf_1、shelf_2、shelf_3。保留 null 的商品无法创建实机订单。模拟使用 config.yaml 的 mock_stations。
 - 把商品照片放在 web/images/，将对应商品的 image 填为文件名。留空时网页显示对应商品的包装示意图。
-- 可分别复制 retail_server 和 retail_robot。保持服务器 host 为 0.0.0.0，在服务器防火墙中允许实验室网段访问 8080，并将工控机的 server_url 改为实际局域网 IP。手机连接同一局域网后访问 http://服务器IP:8080/。
 - 跨机器通信需要在两侧配置同一个新的 robot_token，或为两个进程配置相同的 RETAIL_ROBOT_TOKEN 环境变量。默认令牌仅用于本机 Mock 联调。
 - 管理页面使用 HTTP Basic。可通过 RETAIL_ADMIN_PASSWORD 或 config.yaml 配置口令。HTTP 下凭据通过局域网传输，应在实验室可信网段使用，跨网段访问可由 HTTPS 反向代理处理。
 - 可通过 python main.py --config config.local.yaml 启动本地配置副本。服务以单进程运行，运行态订单保存在内存中。

@@ -1,0 +1,24 @@
+host: "192.168.50.227"
+port: 8080
+llm_mode: mock
+robot_timeout_seconds: 3.0
+robot_allowed_ip: "192.168.50.120"
+robot_token: null                 # 两侧设置相同的 RETAIL_ROBOT_TOKEN。
+admin_user: "admin"
+admin_password: null
+records_file: "records/orders.jsonl"
+
+qwen:
+  url: "http://127.0.0.1:8001/v1/chat/completions"
+  model: "Qwen3-4B"
+  timeout_seconds: 20
+  api_key_env: "RETAIL_QWEN_API_KEY"
+  disable_thinking: true
+
+mock_stations:
+  chips_red: shelf_1
+  chips_blue: shelf_1
+  chips_green: shelf_2
+  chips_yellow: shelf_2
+  water_soluble_c100: shelf_3
+  vitamin_drink: shelf_3
