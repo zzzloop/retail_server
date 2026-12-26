@@ -2,6 +2,7 @@
 
 const $ = (selector) => document.querySelector(selector);
 const terminal = new Set(["DONE", "FAILED", "CANCELLED"]);
+const arms = { left: "左臂", right: "右臂" };
 const modes = { mock: "模拟导航", manual: "人工遥控", external: "外接自动导航" };
 const stations = { counter: "前台 A", shelf_1: "货架 B1", shelf_2: "货架 B2", shelf_3: "货架 B3" };
 const phases = {
@@ -161,7 +162,7 @@ function customer() {
       online = false;
       selected = null;
       input.value = "";
-      notice(output, "订单已提交。");
+      notice(output, body.text && arms[task.arm] ? "订单已提交，将使用" + arms[task.arm] + "。" : "订单已提交。");
     } catch (error) {
       notice(output, error.name === "AbortError" ? "提交超时，请查看订单进度。" : error.message, true);
     } finally {
@@ -240,6 +241,7 @@ function admin() {
     put($("#admin-product"), task?.product_name || "—");
     put($("#station"), stations[task?.target || task?.station_id] || "—");
     put($("#phase"), phases[task?.phase] || "待机");
+    put($("#admin-arm"), arms[task?.arm] || "—");
     put($("#prompt"), task?.prompt || "—");
     put($("#timing"), vla.length ? vla.at(-1).toFixed(0) + " / " +
       (vla.reduce((total, value) => total + value, 0) / vla.length).toFixed(0) + " ms" : "—");

@@ -3,3 +3,4 @@ __pycache__/
 models/
 records/*.jsonl
 config.local.yaml
+products.local.json

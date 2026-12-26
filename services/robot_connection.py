@@ -9,6 +9,7 @@ from .task_manager import TERMINAL, TaskError, utc_now
 
 CAMERAS = ("head", "left_wrist", "right_wrist")
 CONFIRMATIONS = {"confirm_arrival", "confirm_pick", "confirm_handover"}
+PROTOCOL_VERSION = 2
 
 
 class RobotConnection:
@@ -26,6 +27,8 @@ class RobotConnection:
         return None
 
     def sync(self, packet):
+        if packet["protocol_version"] != PROTOCOL_VERSION:
+            raise TaskError("工控机协议版本不匹配，请更新服务器和工控机到支持左右臂的版本")
         with self.lock:
             worker_id = packet["worker_id"]
             report = packet["task"]
@@ -44,7 +47,8 @@ class RobotConnection:
             if "previews" in packet:
                 self.previews = self._decode_previews(packet["previews"])
 
-            reply = {"assignment": None, "controls": [], "terminal_ack": None, "accepted": True}
+            reply = {"protocol_version": PROTOCOL_VERSION, "assignment": None, "controls": [],
+                     "terminal_ack": None, "accepted": True}
             if report:
                 if not task or report["task_id"] != task["task_id"] or worker_id != task["worker_id"]:
                     reply["accepted"] = False
@@ -52,6 +56,10 @@ class RobotConnection:
                     if report["phase"] in TERMINAL:
                         reply["terminal_ack"] = report["task_id"]
                     return reply
+                sent = report["prompt_sent"]
+                if (report["arm"] != task["arm"] or sent not in (None, task["prompt"])
+                        or (report["phase"] == "DONE" and sent is None)):
+                    raise TaskError("工控机上报的手臂或抓取指令与订单不一致")
                 self.tasks.apply(report)
                 if report["phase"] in TERMINAL:
                     reply["terminal_ack"] = report["task_id"]

@@ -86,6 +86,7 @@ textarea::placeholder { color: #64726a; }
 dt { font-size: 13px; color: var(--muted); }
 dd { margin: 5px 0 0; font-weight: 680; overflow-wrap: anywhere; }
 .command-info { border-top: 1px solid var(--line); padding-top: 13px; margin-top: 16px; }
+.command-info div + div { margin-top: 10px; }
 .command-info dd { font-family: ui-monospace, monospace; font-size: 13px; line-height: 1.5; }
 .control-buttons, .stop-buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
 .stop-buttons { padding-top: 14px; border-top: 1px solid var(--line); }

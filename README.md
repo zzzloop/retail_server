@@ -19,6 +19,17 @@
 
 将当前使用的配置文件中的 llm_mode 设为 qwen。qwen.model 需要匹配 --served-model-name，qwen.url 默认指向 http://127.0.0.1:8001/v1/chat/completions。若使用自己的 OpenAI 兼容服务，填写实际接口和模型名，并确保服务支持 JSON 对象输出。disable_thinking 用于支持该参数的 Qwen 模板。若接口需要鉴权，设置 RETAIL_QWEN_API_KEY。直接点选商品由商品 ID 创建订单。
 
+## 双臂订单和训练指令
+
+顾客页面保留六张商品卡。点卡片或文字未指定手臂时，使用该商品在 products.json 中的 default_arm，初始值为 right。调整实际货架布置后，可逐商品改为 left 或 right。输入「用左臂拿一罐蓝色薯片」会覆盖该商品的默认手臂。要求双臂共同抓取或同时指定冲突手臂时，页面会提示重新选择。
+
+Qwen 输出 product_id、quantity、arm 和可选的 clarification。执行侧用文字中的明确手臂约束复核 arm，按商品与手臂查固定指令。订单、管理员页和 JSONL 记录携带实际选用的手臂。
+
+采集时，每种商品分别标注左臂和右臂抓取。直接复制 [products.json 中的十二条固定指令](products.json) 作为训练标签，保留英文大小写和标点。例如蓝色薯片对应以下两条。
+
+    Pick up a blue can of potato chips with your left arm.
+    Pick up a blue can of potato chips with your right arm.
+
 ## π0.5
 
 使用服务器已有的 OpenPI 环境和已验证的策略启动方式。π0.5 服务在独立进程中常驻，模型权重留在服务器上。使用标准 OpenPI 启动脚本时，在 OpenPI 项目目录运行，替换实际策略配置名和 checkpoint 路径。
@@ -36,6 +47,7 @@ config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:8080，并将工
 手机连接实验室 Wi-Fi 后打开 http://192.168.50.227:8080/。管理员入口为 http://192.168.50.227:8080/admin。防火墙如限制入站，请在服务器上允许实验室网段访问 TCP 8080。
 
 - 在 products.json 填写实测货架 station_id，取值 shelf_1、shelf_2、shelf_3。保留 null 的商品无法创建实机订单。模拟使用 config.yaml 的 mock_stations。
+- 部署时可把商品配置复制为 products.local.json，在 config.local.yaml 设置 products_file: products.local.json。这样可以独立维护实测货架和默认手臂并更新程序，程序仍会校验十二条训练指令。
 - 把商品照片放在 web/images/，将对应商品的 image 填为文件名。留空时网页显示对应商品的包装示意图。
 - 跨机器通信需要在两侧配置同一个新的 robot_token，或为两个进程配置相同的 RETAIL_ROBOT_TOKEN 环境变量。默认令牌仅用于本机 Mock 联调。
 - 管理页面使用 HTTP Basic。可通过 RETAIL_ADMIN_PASSWORD 或 config.yaml 配置口令。HTTP 下凭据通过局域网传输，应在实验室可信网段使用，跨网段访问可由 HTTPS 反向代理处理。
@@ -44,6 +56,8 @@ config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:8080，并将工
 ## 控制、日志和故障恢复
 
 管理员的确认操作与订单 ID、当前确认窗口和站点绑定。暂停会停止任务推进并保持，现场检查后可取消本单。控制台提供运行阶段、推理请求耗时、最近事件和已接入的相机画面。
+
+从原先每件商品一条指令的版本切换时，在订单结束后同时更新并重启两个进程。协议不同的工控机无法接到订单。
 
 records/orders.jsonl 每个终态订单写入一行，包括原始输入、实际发出的 VLA 指令、导航模式、模拟或实机标识、抓取起止时间、推理轮次耗时、总耗时、人工操作和结果。推理耗时为工控机观测到的单次请求耗时，包含传输和等待。中止中的推理以客户端实际等待时间记录。
 

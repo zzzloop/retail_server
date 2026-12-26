@@ -13,7 +13,7 @@ from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from services.llm import IntentError, MockLLM, QwenLLM
+from services.llm import IntentError, MockLLM, OrderIntent, QwenLLM
 from services.robot_connection import RobotConnection
 from services.task_manager import TaskError, TaskManager, load_products
 
@@ -32,6 +32,7 @@ class Order(BaseModel):
 
 class Report(BaseModel):
     task_id: str
+    arm: Literal["left", "right"] | None = None
     sequence: int
     phase: Literal["NAV_TO_SHELF", "CONFIRM_BASE_STOPPED", "VLA_PICK", "VERIFY_PICK",
                    "ARM_TRANSPORT_HOLD", "NAV_TO_COUNTER", "PRODUCT_HANDOVER", "DONE",
@@ -54,6 +55,7 @@ class Report(BaseModel):
 
 class RobotPacket(BaseModel):
     worker_id: str = Field(min_length=8, max_length=64)
+    protocol_version: int = Field(default=1, strict=True)
     navigation_mode: Literal["mock", "manual", "external"]
     simulation: bool
     available: bool
@@ -70,7 +72,7 @@ class Control(BaseModel):
 
 
 def create_app(config):
-    catalog = load_products(ROOT / "products.json")
+    catalog = load_products(ROOT / config.get("products_file", "products.json"))
     records = ROOT / config["records_file"]
     manager = TaskManager(catalog, config["mock_stations"], records)
     connection = RobotConnection(manager, config["robot_timeout_seconds"])
@@ -154,12 +156,13 @@ def create_app(config):
             if not robot or not robot["available"]:
                 raise TaskError("机器人当前不可接单。", 503)
         try:
-            product_id = body.product_id or llm.parse(text)
+            intent = OrderIntent(body.product_id, None) if body.product_id else llm.parse(text)
         except IntentError as exc:
             status_code = 502 if exc.code in {"model_unavailable", "invalid_model_response"} else 422
             raise HTTPException(status_code, {"message": str(exc), "code": exc.code}) from exc
         with connection.lock:
-            return manager.create(product_id, text or catalog.get(product_id, {}).get("name", ""), connection.online_robot())
+            original = text or catalog.get(intent.product_id, {}).get("name", "")
+            return manager.create(intent.product_id, original, connection.online_robot(), intent.arm)
 
     @app.get("/api/admin/status", dependencies=[Depends(admin_auth)])
     def admin_status(response: Response):

@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .llm import PROMPTS
+from .llm import ARM_LABELS, PROMPTS
 
 
 TERMINAL = {"DONE", "FAILED", "CANCELLED"}
@@ -20,9 +20,11 @@ def utc_now():
 def load_products(path):
     products = json.loads(path.read_text(encoding="utf-8"))
     catalog = {p["product_id"]: p for p in products}
-    if len(products) != len(PROMPTS) or {k: p["prompt"] for k, p in catalog.items()} != PROMPTS:
-        raise ValueError("products.json 必须包含六条完全匹配训练要求的固定指令")
+    if len(products) != len(PROMPTS) or {k: p.get("prompts") for k, p in catalog.items()} != PROMPTS:
+        raise ValueError("products.json 必须包含六种商品各自的左右臂固定指令，共十二条")
     for product in products:
+        if product.get("default_arm") not in ARM_LABELS:
+            raise ValueError(f"商品默认手臂必须为 left 或 right：{product['product_id']}")
         if product["station_id"] is not None and product["station_id"] not in SHELVES:
             raise ValueError(f"商品货架无效：{product['product_id']}")
         image = product.get("image")
@@ -53,7 +55,7 @@ class TaskManager:
     def active(self):
         return self.task is not None and self.task["phase"] not in TERMINAL
 
-    def create(self, product_id, original, robot):
+    def create(self, product_id, original, robot, arm=None):
         if self.active:
             raise TaskError("机器人正在执行订单，请稍后再试。")
         if not robot or not robot["available"]:
@@ -61,6 +63,10 @@ class TaskManager:
         product = self.products.get(product_id)
         if not product:
             raise TaskError("所选商品不在菜单中。", 422)
+        if arm is None:
+            arm = product["default_arm"]
+        if arm not in ARM_LABELS:
+            raise TaskError("请选择机器人左臂或右臂。", 422)
         simulation = robot["simulation"]
         station_id = self.mock_stations[product_id] if simulation else product["station_id"]
         if station_id is None:
@@ -72,7 +78,8 @@ class TaskManager:
             "product_id": product_id,
             "product_name": product["name"],
             "station_id": station_id,
-            "prompt": PROMPTS[product_id],
+            "arm": arm,
+            "prompt": product["prompts"][arm],
             "navigation_mode": robot["navigation_mode"],
             "simulation": simulation,
             "worker_id": robot["worker_id"],
@@ -87,14 +94,14 @@ class TaskManager:
         return self.customer_task()
 
     def assignment(self):
-        return {k: self.task[k] for k in ("task_id", "product_id", "station_id", "prompt",
+        return {k: self.task[k] for k in ("task_id", "product_id", "station_id", "arm", "prompt",
                                           "simulation", "navigation_mode")}
 
     def customer_task(self):
         if self.task is None:
             return None
         return {k: self.task[k] for k in ("task_id", "created_at", "product_id", "product_name",
-                                          "phase", "step", "message")}
+                                          "arm", "phase", "step", "message")}
 
     def admin_task(self):
         if self.task is None:
@@ -111,6 +118,7 @@ class TaskManager:
             record = {
                 "task_id": task["task_id"], "created_at": task["created_at"],
                 "original_text": task["original_text"], "product_id": task["product_id"],
+                "arm": task["arm"],
                 "vla_prompt": report.get("prompt_sent"), "navigation_mode": task["navigation_mode"],
                 "run_type": "simulation" if task["simulation"] else "real",
                 "pick_started_at": report.get("pick_started_at"),

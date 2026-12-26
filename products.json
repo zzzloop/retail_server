@@ -7,9 +7,13 @@
       "红罐薯片"
     ],
     "station_id": null,
-    "prompt": "Pick up a red can of potato chips.",
     "image": null,
-    "theme": "red"
+    "theme": "red",
+    "default_arm": "right",
+    "prompts": {
+      "left": "Pick up a red can of potato chips with your left arm.",
+      "right": "Pick up a red can of potato chips with your right arm."
+    }
   },
   {
     "product_id": "chips_blue",
@@ -19,9 +23,13 @@
       "蓝罐薯片"
     ],
     "station_id": null,
-    "prompt": "Pick up a blue can of potato chips.",
     "image": null,
-    "theme": "blue"
+    "theme": "blue",
+    "default_arm": "right",
+    "prompts": {
+      "left": "Pick up a blue can of potato chips with your left arm.",
+      "right": "Pick up a blue can of potato chips with your right arm."
+    }
   },
   {
     "product_id": "chips_green",
@@ -31,9 +39,13 @@
       "绿罐薯片"
     ],
     "station_id": null,
-    "prompt": "Pick up a green can of potato chips.",
     "image": null,
-    "theme": "green"
+    "theme": "green",
+    "default_arm": "right",
+    "prompts": {
+      "left": "Pick up a green can of potato chips with your left arm.",
+      "right": "Pick up a green can of potato chips with your right arm."
+    }
   },
   {
     "product_id": "chips_yellow",
@@ -43,9 +55,13 @@
       "黄罐薯片"
     ],
     "station_id": null,
-    "prompt": "Pick up a yellow can of potato chips.",
     "image": null,
-    "theme": "yellow"
+    "theme": "yellow",
+    "default_arm": "right",
+    "prompts": {
+      "left": "Pick up a yellow can of potato chips with your left arm.",
+      "right": "Pick up a yellow can of potato chips with your right arm."
+    }
   },
   {
     "product_id": "water_soluble_c100",
@@ -55,9 +71,13 @@
       "C100"
     ],
     "station_id": null,
-    "prompt": "Pick up a Water-Soluble C100 drink.",
     "image": null,
-    "theme": "citrus"
+    "theme": "citrus",
+    "default_arm": "right",
+    "prompts": {
+      "left": "Pick up a Water-Soluble C100 drink with your left arm.",
+      "right": "Pick up a Water-Soluble C100 drink with your right arm."
+    }
   },
   {
     "product_id": "vitamin_drink",
@@ -67,8 +87,12 @@
       "维生素饮料"
     ],
     "station_id": null,
-    "prompt": "Pick up a vitamin drink.",
     "image": null,
-    "theme": "violet"
+    "theme": "violet",
+    "default_arm": "right",
+    "prompts": {
+      "left": "Pick up a vitamin drink with your left arm.",
+      "right": "Pick up a vitamin drink with your right arm."
+    }
   }
 ]
