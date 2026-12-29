@@ -3,7 +3,7 @@ port: 28641
 llm_mode: mock
 robot_timeout_seconds: 3.0
 robot_allowed_ip: "192.168.50.120"
-robot_token: null                 # 两侧设置相同的 RETAIL_ROBOT_TOKEN。
+robot_auth: ip                    # 仅接受 robot_allowed_ip，无需共享令牌。
 admin_user: "admin"
 admin_password: null
 records_file: "records/orders.jsonl"

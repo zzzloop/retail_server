@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import socket
+from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -81,15 +82,24 @@ def create_app(config):
     if mode not in {"mock", "qwen"}:
         raise ValueError("llm_mode 必须为 mock 或 qwen")
     llm = MockLLM(catalog) if mode == "mock" else QwenLLM(config["qwen"], catalog)
-    robot_token = os.getenv("RETAIL_ROBOT_TOKEN") or config["robot_token"]
+    auth_mode = config.get("robot_auth", "token")
     robot_allowed_ip = config.get("robot_allowed_ip")
+    if auth_mode == "ip":
+        if not robot_allowed_ip or not isinstance(robot_allowed_ip, str):
+            raise ValueError("IP 模式须指定唯一的 robot_allowed_ip")
+        robot_allowed_ip = str(IPv4Address(robot_allowed_ip))
+        robot_token = None
+    elif auth_mode == "token":
+        robot_token = os.getenv("RETAIL_ROBOT_TOKEN") or config.get("robot_token")
+        if not robot_token:
+            raise ValueError("令牌模式须配置 robot_token；实验室请使用最新 config.lan.yaml")
+    else:
+        raise ValueError("robot_auth 必须为 ip 或 token")
     admin_user = config["admin_user"]
     admin_password = os.getenv("RETAIL_ADMIN_PASSWORD") or config["admin_password"]
     generated_password = None
     if not admin_password:
         generated_password = admin_password = secrets.token_urlsafe(14)
-    if not robot_token:
-        raise ValueError("请配置 robot_token")
     basic = HTTPBasic(realm="Retail Robot")
     app = FastAPI(title="机器人零售 Demo", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.generated_admin_password = generated_password
@@ -105,6 +115,8 @@ def create_app(config):
         host = request.client.host if request.client else ""
         if robot_allowed_ip and host != robot_allowed_ip:
             raise HTTPException(403, "该地址不是已配置的工控机")
+        if auth_mode == "ip":
+            return
         if robot_token == LOCAL_TOKEN and host not in {"127.0.0.1", "::1"}:
             raise HTTPException(403, "跨机器连接请先配置独立的机器人令牌")
         if not secrets.compare_digest(x_robot_token.encode(), robot_token.encode()):

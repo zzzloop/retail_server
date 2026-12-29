@@ -1,8 +1,14 @@
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
+import yaml
+from fastapi.testclient import TestClient
+
+from main import create_app
 from services.robot_connection import PROTOCOL_VERSION, RobotConnection
 from services.task_manager import TaskError, TaskManager, load_products
 
@@ -19,6 +25,26 @@ class ConnectionTests(unittest.TestCase):
                        "navigation_mode": "mock", "simulation": True, "available": True,
                        "detail": "可接单", "task": None}
         self.link.sync(self.packet)
+
+    def test_lan_uses_socket_source_without_robot_token(self):
+        config = yaml.safe_load((Path(__file__).resolve().parents[1] / "config.lan.yaml").read_text(encoding="utf-8"))
+        with patch.dict(os.environ, {"RETAIL_ROBOT_TOKEN": "old-value"}):
+            app = create_app(config)
+        address = config["robot_allowed_ip"]
+
+        async def from_peer(scope, receive, send):
+            await app(dict(scope, client=(address, 50000)), receive, send)
+
+        client = TestClient(from_peer)
+        path = "/api/robot/sync"
+        self.assertEqual(client.post(path, json=self.packet).status_code, 200)
+        address = "192.168.50.51"
+        headers = {"X-Forwarded-For": config["robot_allowed_ip"]}
+        self.assertEqual(client.post(path, headers=headers, json=self.packet).status_code, 403)
+        self.assertEqual(client.get("/admin").status_code, 401)
+        self.assertEqual(client.get("/api/admin/status").status_code, 401)
+        with self.assertRaises(ValueError):
+            create_app(dict(config, robot_allowed_ip=None))
 
     def test_wifi_outage_and_late_unclaimed_order(self):
         self.tasks.create("chips_blue", "蓝色薯片", self.link.ready_robot())

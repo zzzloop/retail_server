@@ -36,6 +36,10 @@ Qwen 输出 product_id、quantity、arm 和可选的 clarification。执行侧�
 
 ## π0.5
 
+首次联调可以先用已有 BPX OpenPI 环境在服务器完成单次离线前向检查。传入完整的 checkpoint 步数目录，如 `…/pi05_bpx_cf_ours/<实验名>/49999`。脚本默认使用 ~/zzk_data/openpi-bpx-pi05-finetune/.venv/bin/python，项目在别处时可用 --openpi-root 指定。它从目录推断策略配置，以合成的三路图像、关节状态和固定蓝色薯片左臂指令检查 30×23 维有限输出，打印结果后退出。实际抓取能力要用现场观测另行验证。
+
+    python scripts/check_pi05.py /path/to/checkpoint/step
+
 使用服务器已有的 OpenPI 环境和已验证的策略启动方式。π0.5 服务在独立进程中常驻，模型权重留在服务器上。使用标准 OpenPI 启动脚本时，在 OpenPI 项目目录运行，替换实际策略配置名和 checkpoint 路径。
 
     uv run scripts/serve_policy.py --port 28643 policy:checkpoint --policy.config=YOUR_CONFIG --policy.dir=/path/to/checkpoint
@@ -44,7 +48,7 @@ Qwen 输出 product_id、quantity、arm 和可选的 clarification。执行侧�
 
 ## 实验室局域网部署
 
-config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:28641，并将工控机任务接口限定为来自 192.168.50.120 的连接。先在两个进程的环境中设置同一个自定义的 RETAIL_ROBOT_TOKEN，再分别从各项目目录运行。
+config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:28641。实验室的 robot_auth: ip 模式只允许来源地址为 192.168.50.120 的工控机同步任务，无需配置令牌。管理员登录口令由服务器单独生成。从项目目录运行。
 
     python main.py --config config.lan.yaml
 
@@ -53,7 +57,7 @@ config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:28641，并将�
 - 在 products.json 填写实测货架 station_id，取值 shelf_1、shelf_2、shelf_3。保留 null 的商品无法创建实机订单。模拟使用 config.yaml 的 mock_stations。
 - 部署时可把商品配置复制为 products.local.json，在 config.local.yaml 设置 products_file: products.local.json。这样可以独立维护实测货架和默认手臂并更新程序，程序仍会校验十二条训练指令。
 - 把商品照片放在 web/images/，将对应商品的 image 填为文件名。留空时网页显示对应商品的包装示意图。
-- 跨机器通信需要在两侧配置同一个新的 robot_token，或为两个进程配置相同的 RETAIL_ROBOT_TOKEN 环境变量。默认令牌仅用于本机 Mock 联调。
+- 使用旧版 config.local.yaml 时，在两侧添加顶层字段 robot_auth: ip，服务器保留 robot_allowed_ip。可选的 token 模式沿用两侧的 RETAIL_ROBOT_TOKEN。开发配置中的默认令牌仅限本机模拟。
 - 管理页面使用 HTTP Basic。可通过 RETAIL_ADMIN_PASSWORD 或 config.yaml 配置口令。HTTP 下凭据通过局域网传输，应在实验室可信网段使用，跨网段访问可由 HTTPS 反向代理处理。
 - 可通过 python main.py --config config.local.yaml 启动本地配置副本。服务以单进程运行，运行态订单保存在内存中。
 
