@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
 
-from .llm import ARM_LABELS, PLACE_PROMPTS, PROMPTS
+from .llm import ARM_LABELS, PLACE_PROMPT, PROMPTS
 
 
 TERMINAL = {"DONE", "FAILED", "CANCELLED"}
@@ -106,7 +106,7 @@ class TaskManager:
             "events": [{"at": utc_now(), "message": "订单已创建"}],
         }
         if mode == "bpx_delivery":
-            self.task["place_prompt"] = PLACE_PROMPTS[arm]
+            self.task["place_prompt"] = PLACE_PROMPT
         return self.customer_task()
 
     def assignment(self):

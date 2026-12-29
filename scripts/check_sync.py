@@ -207,7 +207,7 @@ class ConnectionTests(unittest.TestCase):
         order = self.tasks.create("chips_blue", "分段测试", self.link.ready_robot(), arm="right",
                                   checkpoint="pi05_bpx_cf_ours/run/49999")
         assignment = self.link.sync(worker)["assignment"]
-        self.assertEqual(assignment["place_prompt"], "Place the object held in your right gripper on the table.")
+        self.assertEqual(assignment["place_prompt"], "Place the object you are holding on the table.")
         task_id = order["task_id"]
         report = {"task_id": task_id, "arm": "right", "prompt_sent": None, "sequence": 0,
                   "phase": "WAITING_OPERATOR", "step": 0, "message": "wait", "ack_controls": []}
@@ -244,9 +244,21 @@ class ConnectionTests(unittest.TestCase):
         confirm(place)
         with self.assertRaises(TaskError):
             send("DONE", wait=None, place_commands=3, hold_sent=True,
-                 place_prompt_sent="Place the object held in your left gripper on the table.")
+                 place_prompt_sent="Place the object on the shelf.")
         self.assertEqual(send("DONE", place_prompt_sent=assignment["place_prompt"])["terminal_ack"], task_id)
         record = json.loads(self.records.read_text(encoding="utf-8"))
         self.assertEqual((record["vla_prompt"], record["place_prompt"]), (assignment["prompt"], assignment["place_prompt"]))
         self.assertEqual((record["policy_commands"], record["place_commands"]), (10, 3))
         self.assertTrue(record["success"])
+
+    def test_delivery_shares_placement_prompt_but_preserves_grasp_arm(self):
+        self.link.sync(dict(self.packet, navigation_mode="bpx_delivery", simulation=False))
+        for arm in ("left", "right"):
+            with self.subTest(arm=arm):
+                manager = TaskManager(self.tasks.products, self.tasks.mock_stations, self.records)
+                manager.create("chips_blue", "分段测试", self.link.ready_robot(), arm=arm,
+                               checkpoint="pi05_bpx_cf_ours/run/49999")
+                assignment = manager.assignment()
+                self.assertEqual(assignment["arm"], arm)
+                self.assertIn(f"with your {arm} arm.", assignment["prompt"])
+                self.assertEqual(assignment["place_prompt"], "Place the object you are holding on the table.")

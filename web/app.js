@@ -316,9 +316,11 @@ function admin() {
   let pending = false;
   let stopPending = false;
   let stopTaskId = "";
+  let noticeTaskId = "";
   let dispatched = "";
   const controls = [...document.querySelectorAll("[data-control]")];
   const output = $("#control-notice");
+  const modeNote = $("#control-mode-note");
 
   function updateButtons() {
     const task = latest.task;
@@ -369,6 +371,8 @@ function admin() {
           headers: { "Content-Type": "application/json", "X-Retail-Admin": "1" },
           body: JSON.stringify({ task_id: task.task_id, action, gate_id: gate?.gate_id, station_id: gate?.station_id }),
         });
+        if (latest.task?.task_id !== task.task_id) return;
+        noticeTaskId = task.task_id;
         if (isStop) {
           stopTaskId = task.task_id;
           notice(output, "已请求停止控制，等待工控机确认。");
@@ -377,7 +381,8 @@ function admin() {
           notice(output, "指令已提交，等待工控机处理。");
         }
       } catch (error) {
-        if (isStop || (!stopPending && stopTaskId !== task.task_id)) {
+        if (latest.task?.task_id === task.task_id && (isStop || (!stopPending && stopTaskId !== task.task_id))) {
+          noticeTaskId = task.task_id;
           notice(output, error.message, true);
         }
       } finally {
@@ -445,8 +450,12 @@ function admin() {
     connection(data);
     showModel(data);
     const task = data.task;
+    if (!data.webUnavailable && noticeTaskId && noticeTaskId !== task?.task_id) {
+      noticeTaskId = stopTaskId = "";
+      notice(output, "");
+    }
     if (data.stop_requested) {
-      stopTaskId = task.task_id;
+      noticeTaskId = stopTaskId = task.task_id;
       notice(output, "已请求停止控制，等待工控机确认。");
     } else if (task && stopTaskId === task.task_id && terminal.has(task.phase)) {
       stopTaskId = "";
@@ -457,6 +466,10 @@ function admin() {
     put($("#robot-mode"), data.robot?.navigation_mode === "fixed" ? "实机只读" :
       (data.robot ? (data.robot.simulation ? "模拟" : "实机") : "—"));
     put($("#nav-mode"), modes[data.robot?.navigation_mode] || "—");
+    if (modeNote) {
+      notice(modeNote, data.robot?.navigation_mode === "bpx_pick" ?
+        "当前仅运行固定台架抓取。分段配送需结束当前单，再用工控机启动器进入「手动移动 · 分段调试」。" : "");
+    }
     put($("#admin-product"), task?.product_name || "—");
     const station = task?.target || task?.station_id;
     put($("#station"), station === "fixed" ? "固定台架" : station === "shelf" ? "货架" : (stations[station] || "—"));
