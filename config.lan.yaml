@@ -8,6 +8,15 @@ admin_user: "admin"
 admin_password: null
 records_file: "records/orders.jsonl"
 
+openpi:
+  project_dir: "~/zzk_data/openpi-bpx-pi05-finetune"
+  checkpoints_dir: "/data/zk_ws/pi05_checkpoints"
+  default_checkpoint: "pi05_bpx_cf_ours/bpx_quad_diff_fm_bs4_v004/49999"
+  port: 23789
+  cuda_visible_devices: "2,3"
+  xla_memory_fraction: 0.5
+  startup_timeout_seconds: 300
+
 qwen:
   url: "http://127.0.0.1:28642/v1/chat/completions"
   model: "Qwen3-4B"

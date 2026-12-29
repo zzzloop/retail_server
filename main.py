@@ -3,6 +3,7 @@ import json
 import os
 import secrets
 import socket
+from contextlib import asynccontextmanager
 from ipaddress import IPv4Address
 from pathlib import Path
 from typing import Annotated, Literal
@@ -16,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from services.llm import IntentError, MockLLM, OrderIntent, QwenLLM
+from services.openpi import PolicyService
 from services.robot_connection import RobotConnection
 from services.task_manager import TaskError, TaskManager, load_products
 
@@ -73,11 +75,20 @@ class Control(BaseModel):
     station_id: str | None = None
 
 
+class ModelChange(BaseModel):
+    action: Literal["load", "stop"]
+    checkpoint: str | None = Field(default=None, max_length=640)
+
+
 def create_app(config):
     catalog = load_products(ROOT / config.get("products_file", "products.json"))
     records = ROOT / config["records_file"]
     manager = TaskManager(catalog, config["mock_stations"], records)
     connection = RobotConnection(manager, config["robot_timeout_seconds"])
+    settings = config.get("openpi")
+    if settings is None:
+        settings = yaml.safe_load((ROOT / "config.yaml").read_text(encoding="utf-8"))["openpi"]
+    policy = PolicyService(settings, records.parent)
     mode = config["llm_mode"]
     if mode not in {"mock", "qwen"}:
         raise ValueError("llm_mode 必须为 mock 或 qwen")
@@ -101,7 +112,16 @@ def create_app(config):
     if not admin_password:
         generated_password = admin_password = secrets.token_urlsafe(14)
     basic = HTTPBasic(realm="Retail Robot")
-    app = FastAPI(title="机器人零售 Demo", docs_url=None, redoc_url=None, openapi_url=None)
+
+    @asynccontextmanager
+    async def lifespan(app):
+        policy.thread.start()
+        try:
+            yield
+        finally:
+            policy.close()
+
+    app = FastAPI(title="机器人零售 Demo", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
     app.state.generated_admin_password = generated_password
     app.mount("/images", StaticFiles(directory=WEB / "images"), name="images")
 
@@ -153,7 +173,17 @@ def create_app(config):
     @app.get("/api/status")
     def status(response: Response):
         response.headers.update(NO_CACHE)
-        return connection.status()
+        return site_status()
+
+    def site_status(admin=False):
+        with connection.lock:
+            data = connection.status(admin=admin)
+            if admin:
+                data["openpi"] = policy.status()
+                data["openpi"]["order_active"] = manager.active
+            if data["available"] and not policy.allows_order(data["simulation"]):
+                data["available"] = False
+            return data
 
     @app.post("/api/orders", status_code=201)
     def order(body: Order):
@@ -168,6 +198,8 @@ def create_app(config):
                 raise TaskError("机器人正在执行订单，请稍后再试。")
             if not robot or not robot["available"]:
                 raise TaskError("机器人当前不可接单。", 503)
+            if not policy.allows_order(robot["simulation"]):
+                raise TaskError("推理服务暂未就绪，请稍后再试。", 503)
         try:
             intent = OrderIntent(body.product_id, None) if body.product_id else llm.parse(text)
         except IntentError as exc:
@@ -175,12 +207,45 @@ def create_app(config):
             raise HTTPException(status_code, {"message": str(exc), "code": exc.code}) from exc
         with connection.lock:
             original = text or catalog.get(intent.product_id, {}).get("name", "")
-            return manager.create(intent.product_id, original, connection.ready_robot(), intent.arm)
+            robot = connection.ready_robot()
+            if robot and not policy.allows_order(robot["simulation"]):
+                raise TaskError("推理服务暂未就绪，请稍后再试。", 503)
+            checkpoint = policy.status()["current"] if robot and not robot["simulation"] else None
+            return manager.create(intent.product_id, original, robot, intent.arm, checkpoint)
 
     @app.get("/api/admin/status", dependencies=[Depends(admin_auth)])
     def admin_status(response: Response):
         response.headers.update(NO_CACHE)
-        return connection.status(admin=True)
+        return site_status(admin=True)
+
+    @app.get("/api/admin/openpi", dependencies=[Depends(admin_auth)])
+    def checkpoints(response: Response):
+        response.headers.update(NO_CACHE)
+        return policy.choices()
+
+    @app.post("/api/admin/openpi", dependencies=[Depends(admin_auth)], status_code=202)
+    def change_model(body: ModelChange, x_retail_admin: Annotated[str, Header()] = ""):
+        if x_retail_admin != "1":
+            raise HTTPException(403, "请从管理员页面提交模型请求")
+        if (body.action == "load") != bool(body.checkpoint):
+            raise HTTPException(422, "请核对模型操作与选中的 checkpoint。")
+        if body.action == "load":
+            # Check the filesystem before taking the robot heartbeat lock.
+            policy.command(body.checkpoint)
+        with connection.lock:
+            if manager.active:
+                raise TaskError("当前订单未结束，无法更改推理服务。")
+            return policy.request(body.checkpoint if body.action == "load" else None)
+
+    @app.get("/api/admin/openpi/log", dependencies=[Depends(admin_auth)])
+    def model_log(response: Response):
+        response.headers.update(NO_CACHE)
+        try:
+            with policy.log.open("rb") as log:
+                log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
+                return {"log": log.read().decode("utf-8", errors="replace")}
+        except FileNotFoundError:
+            return {"log": ""}
 
     @app.post("/api/admin/control", dependencies=[Depends(admin_auth)])
     def control(body: Control, x_retail_admin: Annotated[str, Header()] = ""):

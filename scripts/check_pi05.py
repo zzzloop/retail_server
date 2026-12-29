@@ -55,6 +55,8 @@ def main():
         os.environ["RETAIL_PI05_RETRY"] = "1"
         os.execv(str(python), [str(python), str(Path(__file__).resolve()), *sys.argv[1:]])
     config_name = args.policy_config or checkpoint.parent.parent.name
+    os.environ.setdefault("CUDA_VISIBLE_DEVICES", "2,3")
+    os.environ.setdefault("XLA_PYTHON_CLIENT_MEM_FRACTION", "0.5")
     catalog = json.loads((ROOT / "products.json").read_text(encoding="utf-8"))
     prompt = next(item["prompts"]["left"] for item in catalog if item["product_id"] == "chips_blue")
     sys.path.insert(0, str(root / "src"))

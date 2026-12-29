@@ -181,7 +181,128 @@ function customer() {
   });
 }
 
+function modelPanel() {
+  const select = $("#checkpoint");
+  const load = $("#load-model");
+  const stop = $("#stop-model");
+  const refresh = $("#rescan");
+  const log = $("#policy-log");
+  const output = $("#policy-output");
+  const info = $("#policy-notice");
+  const labels = {
+    checking: "检查中", stopped: "已停止", loading: "启动和预热中", restoring: "恢复原模型中",
+    stopping: "停止中", ready: "已就绪", unhealthy: "健康检查异常",
+    external: "外部服务在线", occupied: "端口已占用",
+  };
+  let model;
+  let sending = false;
+  let readingLog = false;
+
+  function buttons() {
+    const owned = Boolean(model?.managed);
+    const locked = sending || !model || model.order_active ||
+      !["ready", "stopped", "unhealthy"].includes(model.phase);
+    select.disabled = sending || !select.value;
+    load.disabled = locked || !select.value || (model.phase === "ready" && select.value === model.current);
+    stop.disabled = locked || !owned;
+    put(load, owned ? "切换模型" : "启动模型");
+  }
+
+  async function scan() {
+    refresh.disabled = true;
+    try {
+      const data = await api("api/admin/openpi", {}, 15000);
+      const keys = data.checkpoints;
+      const selected = [select.value, model?.current, data.preferred, keys[0]].find(k => keys.includes(k));
+      select.replaceChildren(...keys.map(key => {
+        const parts = key.split("/");
+        return new Option(parts.pop() + " · " + parts.join("/"), key);
+      }));
+      if (selected) select.value = selected;
+      else select.add(new Option("未发现有效检查点", ""));
+      put($("#model-directory"), data.directory + " · " + keys.length + " 个检查点");
+      notice(info, "");
+    } catch (error) {
+      notice(info, error.message, true);
+    } finally {
+      refresh.disabled = false;
+      buttons();
+    }
+  }
+
+  async function readLog() {
+    if (!log.open || readingLog) return;
+    readingLog = true;
+    try {
+      const data = await api("api/admin/openpi/log");
+      const follow = !output.textContent || output.scrollHeight - output.scrollTop - output.clientHeight < 30;
+      put(output, data.log || "暂无启动日志");
+      if (follow) output.scrollTop = output.scrollHeight;
+    } catch (error) {
+      put(output, error.message);
+    } finally {
+      readingLog = false;
+    }
+  }
+
+  async function change(action) {
+    if (!model || sending) return;
+    const body = { action };
+    if (action === "load") body.checkpoint = select.value;
+    if (model.managed) {
+      const message = action === "stop" ? "停止当前 π0.5 服务？" : "停止当前模型并加载 " + select.value + "？";
+      if (!window.confirm(message)) return;
+    }
+    sending = true;
+    buttons();
+    try {
+      model = await api("api/admin/openpi", {
+        method: "POST", headers: { "Content-Type": "application/json", "X-Retail-Admin": "1" },
+        body: JSON.stringify(body),
+      });
+      notice(info, "");
+    } catch (error) {
+      notice(info, error.message, true);
+    } finally {
+      sending = false;
+      buttons();
+    }
+  }
+
+  refresh.addEventListener("click", scan);
+  select.addEventListener("change", buttons);
+  load.addEventListener("click", () => change("load"));
+  stop.addEventListener("click", () => change("stop"));
+  log.addEventListener("toggle", readLog);
+  scan();
+
+  return (data) => {
+    model = data.openpi;
+    buttons();
+    const state = $("#policy-state");
+    if (!model) {
+      put(state, "状态未知");
+      return;
+    }
+    state.dataset.phase = model.phase;
+    put(state, labels[model.phase] || "状态未知");
+    let live = model.current || "尚未加载模型";
+    if (model.pending) live = "正在加载 " + model.pending;
+    if (model.phase === "external" || model.phase === "occupied") {
+      live = "端口由外部进程使用。请在原启动位置停止服务后再切换。";
+    }
+    put($("#policy-live"), live);
+    const meta = ["GPU " + model.devices, "显存比例 " + Math.round(model.fraction * 100) + "%", "端口 " + model.port];
+    if (data.simulation) meta.push("当前订单使用模拟抓取");
+    if (model.order_active) meta.push("订单结束后可切换");
+    put($("#policy-meta"), meta.join(" · "));
+    notice($("#policy-error"), model.error, true);
+    readLog();
+  };
+}
+
 function admin() {
+  const showModel = modelPanel();
   let latest = {};
   let pending = false;
   let dispatched = "";
@@ -236,6 +357,7 @@ function admin() {
   poll("api/admin/status", (data) => {
     latest = data;
     connection(data);
+    showModel(data);
     const task = data.task;
     const vla = task?.inference_ms || [];
     put($("#robot-mode"), data.robot ? (data.robot.simulation ? "模拟" : "实机") : "—");

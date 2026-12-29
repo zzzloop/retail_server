@@ -81,6 +81,22 @@ textarea::placeholder { color: #64726a; }
 .text-link { color: var(--green); font-size: 14px; white-space: nowrap; }
 .admin-layout { display: grid; grid-template-columns: 1.5fr 1fr; gap: 16px; }
 .admin > .panel { margin-top: 16px; }
+.policy-heading, .policy-row { display: flex; align-items: center; gap: 10px; }
+.policy-heading { justify-content: space-between; margin-bottom: 12px; }
+.policy-heading h2 { margin: 0; }
+#policy-state { font-size: 14px; font-weight: 700; color: var(--green); }
+#policy-state[data-phase="unhealthy"], #policy-state[data-phase="occupied"] { color: #912e23; }
+#policy-live { font-size: 15px; font-weight: 680; overflow-wrap: anywhere; margin-bottom: 4px; }
+.policy label { font-size: 14px; display: block; margin: 17px 0 6px; }
+.policy select { flex: 1; min-width: 0; height: 44px; font: inherit; font-size: 14px; border: 1px solid #a9bdb2; color: var(--ink); background: #f7f8f4; border-radius: 9px; padding-inline: 10px; }
+#model-directory { overflow-wrap: anywhere; font-size: 13px; margin-top: 7px; }
+.policy details { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 12px; }
+.policy summary { font-size: 14px; color: var(--green); cursor: pointer; }
+#policy-output { white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; background: #142b28; color: #edf3e4; padding: 12px; border-radius: 8px; overflow-y: auto; max-height: 230px; margin-bottom: 0; }
+@media (max-width: 760px) {
+  .policy-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  .policy select, #rescan { grid-column: 1 / -1; width: 100%; }
+}
 .metrics { display: grid; gap: 16px; grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .metrics, .command-info { margin: 0; }
 dt { font-size: 13px; color: var(--muted); }

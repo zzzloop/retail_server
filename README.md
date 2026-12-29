@@ -36,13 +36,22 @@ Qwen 输出 product_id、quantity、arm 和可选的 clarification。执行侧�
 
 ## π0.5
 
+在管理员页的「π0.5 推理模型」中刷新列表，选择检查点，点击「启动模型」或「切换模型」。默认扫描 /data/zk_ws/pi05_checkpoints 下的「策略配置/实验名/步数」目录，支持包含 selection.json 的 selected_checkpoints 子目录。只列出同时包含 params 与 assets 的数字步数目录。首选 pi05_bpx_cf_ours/bpx_quad_diff_fm_bs4_v004/49999。后续默认选中最近成功启动的模型，重启网页服务后仍需主动启动推理。
+
+按已有环境核对 config.lan.yaml 的 openpi.project_dir（默认 ~/zzk_data/openpi-bpx-pi05-finetune）和 checkpoints_dir。Web 服务账号需要能找到 uv，必要时在 openpi.uv 填写绝对路径。管理员的操作在 OpenPI 工程目录执行，进程使用 GPU 2、3，显存比例 0.5。推理端口为 23789。预热完成并通过 /healthz 后显示就绪。若使用 config.local.yaml，请核对上述参数以及工控机的 vla.port。
+
+有活动订单时禁止更换或停止模型，切换期间暂停接单。切换失败会尝试恢复原模型。在管理员页查看进程日志或服务器的 records/openpi.log。正常关闭 Web 进程时会关闭它启动的推理服务。外部控制台或命令行启动的服务仍由原启动处管理，切换前应先结束其他客户端的策略执行并从原启动处停止服务。工控机以 mock 模式运行时，下单仍使用模拟抓取。
+
 首次联调可以先用已有 BPX OpenPI 环境在服务器完成单次离线前向检查。传入完整的 checkpoint 步数目录，如 `…/pi05_bpx_cf_ours/<实验名>/49999`。脚本默认使用 ~/zzk_data/openpi-bpx-pi05-finetune/.venv/bin/python，项目在别处时可用 --openpi-root 指定。它从目录推断策略配置，以合成的三路图像、关节状态和固定蓝色薯片左臂指令检查 30×23 维有限输出，打印结果后退出。实际抓取能力要用现场观测另行验证。
 
     python scripts/check_pi05.py /path/to/checkpoint/step
 
 使用服务器已有的 OpenPI 环境和已验证的策略启动方式。π0.5 服务在独立进程中常驻，模型权重留在服务器上。使用标准 OpenPI 启动脚本时，在 OpenPI 项目目录运行，替换实际策略配置名和 checkpoint 路径。
 
-    uv run scripts/serve_policy.py --port 28643 policy:checkpoint --policy.config=YOUR_CONFIG --policy.dir=/path/to/checkpoint
+    CUDA_VISIBLE_DEVICES=2,3 XLA_PYTHON_CLIENT_MEM_FRACTION=0.5 \
+      uv run scripts/serve_policy.py --port=23789 policy:checkpoint \
+      --policy.config=pi05_bpx_cf_ours \
+      --policy.dir=/data/zk_ws/pi05_checkpoints/pi05_bpx_cf_ours/bpx_quad_diff_fm_bs4_v004/49999
 
 工控机的 vla.host 和 vla.port 指向该推理进程。工控机项目的 README 说明输入字段、相机和控制器接口。
 

@@ -55,7 +55,7 @@ class TaskManager:
     def active(self):
         return self.task is not None and self.task["phase"] not in TERMINAL
 
-    def create(self, product_id, original, robot, arm=None):
+    def create(self, product_id, original, robot, arm=None, checkpoint=None):
         if self.active:
             raise TaskError("机器人正在执行订单，请稍后再试。")
         if not robot or not robot["available"]:
@@ -79,6 +79,7 @@ class TaskManager:
             "product_name": product["name"],
             "station_id": station_id,
             "arm": arm,
+            "checkpoint": checkpoint,
             "prompt": product["prompts"][arm],
             "navigation_mode": robot["navigation_mode"],
             "simulation": simulation,
@@ -126,6 +127,7 @@ class TaskManager:
                 "task_id": task["task_id"], "created_at": task["created_at"],
                 "original_text": task["original_text"], "product_id": task["product_id"],
                 "arm": task["arm"],
+                "checkpoint": task.get("checkpoint"),
                 "vla_prompt": report.get("prompt_sent"), "navigation_mode": task["navigation_mode"],
                 "run_type": "simulation" if task["simulation"] else "real",
                 "pick_started_at": report.get("pick_started_at"),

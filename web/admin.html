@@ -52,6 +52,28 @@
         <p id="control-notice" class="notice" role="status" hidden></p>
       </section>
     </div>
+    <section class="panel policy" aria-labelledby="policy-title">
+      <div class="policy-heading">
+        <h2 id="policy-title">π0.5 推理模型</h2>
+        <span id="policy-state" role="status">检查中</span>
+      </div>
+      <p id="policy-live">正在读取服务状态…</p>
+      <p id="policy-meta" class="hint"></p>
+      <label for="checkpoint">选择训练检查点</label>
+      <div class="policy-row">
+        <select id="checkpoint" disabled><option value="">正在读取模型目录…</option></select>
+        <button class="secondary" id="rescan" type="button">刷新列表</button>
+        <button class="primary" id="load-model" type="button" disabled>启动模型</button>
+        <button class="danger" id="stop-model" type="button" disabled>停止服务</button>
+      </div>
+      <p id="model-directory" class="hint"></p>
+      <p id="policy-error" class="notice issue" role="alert" hidden></p>
+      <p id="policy-notice" class="notice" role="status" hidden></p>
+      <details id="policy-log">
+        <summary>推理进程日志</summary>
+        <pre id="policy-output"></pre>
+      </details>
+    </section>
     <section class="panel camera-panel" aria-labelledby="camera-title">
       <h2 id="camera-title">相机预览</h2>
       <div class="camera-grid">
