@@ -108,6 +108,13 @@ class TaskManager:
             return None
         return {k: v for k, v in self.task.items() if k not in {"started_clock", "worker_id", "controls"}}
 
+    def expire_unclaimed(self):
+        if self.task["phase"] != "QUEUED":
+            return
+        message = "等待工控机接单超时，订单已失效，请重新下单。"
+        self.apply({"phase": "FAILED", "sequence": 0, "step": 0, "message": message,
+                    "error": message, "events": self.task["events"] + [{"at": utc_now(), "message": message}]})
+
     def apply(self, report):
         task = self.task
         sequence = report["sequence"]

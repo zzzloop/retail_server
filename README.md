@@ -7,7 +7,7 @@
     python -m pip install -r requirements.txt
     python main.py
 
-默认端口为 8080。启动终端会打印访问地址和本次生成的管理员口令。管理员用户名默认是 admin。顾客页面位于首页，管理员页面位于 /admin。工控机在运行且可接单时才可提交订单。
+默认端口为 28641。启动终端会打印访问地址和本次生成的管理员口令。管理员用户名默认是 admin。顾客页面位于首页，管理员页面位于 /admin。工控机在运行且可接单时才可提交订单。
 
 ## Qwen 模型放置和启动
 
@@ -15,9 +15,13 @@
 
 在服务器准备支持 Qwen 的 vLLM 环境。从 retail_server 目录启动模型服务。
 
-    vllm serve ./models/Qwen3-4B --served-model-name Qwen3-4B --host 127.0.0.1 --port 8001
+    vllm serve ./models/Qwen3-4B --served-model-name Qwen3-4B --host 127.0.0.1 --port 28642
 
-将当前使用的配置文件中的 llm_mode 设为 qwen。qwen.model 需要匹配 --served-model-name，qwen.url 默认指向 http://127.0.0.1:8001/v1/chat/completions。若使用自己的 OpenAI 兼容服务，填写实际接口和模型名，并确保服务支持 JSON 对象输出。disable_thinking 用于支持该参数的 Qwen 模板。若接口需要鉴权，设置 RETAIL_QWEN_API_KEY。直接点选商品由商品 ID 创建订单。
+在 Web 环境中可以先单独调用真实 Qwen，复核意图和最终的训练指令。这个命令直接查询 qwen.url，独立于 llm_mode，完成后退出，订单系统不会收到任务。
+
+    python main.py --config config.lan.yaml --check-qwen "请用左手拿蓝色薯片"
+
+将当前使用的配置文件中的 llm_mode 设为 qwen。qwen.model 需要匹配 --served-model-name，qwen.url 默认指向 http://127.0.0.1:28642/v1/chat/completions。若使用自己的 OpenAI 兼容服务，填写实际接口和模型名，并确保服务支持 JSON 对象输出。disable_thinking 用于支持该参数的 Qwen 模板。若接口需要鉴权，设置 RETAIL_QWEN_API_KEY。直接点选商品由商品 ID 创建订单。
 
 ## 双臂订单和训练指令
 
@@ -34,17 +38,17 @@ Qwen 输出 product_id、quantity、arm 和可选的 clarification。执行侧�
 
 使用服务器已有的 OpenPI 环境和已验证的策略启动方式。π0.5 服务在独立进程中常驻，模型权重留在服务器上。使用标准 OpenPI 启动脚本时，在 OpenPI 项目目录运行，替换实际策略配置名和 checkpoint 路径。
 
-    uv run scripts/serve_policy.py --port 8000 policy:checkpoint --policy.config=YOUR_CONFIG --policy.dir=/path/to/checkpoint
+    uv run scripts/serve_policy.py --port 28643 policy:checkpoint --policy.config=YOUR_CONFIG --policy.dir=/path/to/checkpoint
 
 工控机的 vla.host 和 vla.port 指向该推理进程。工控机项目的 README 说明输入字段、相机和控制器接口。
 
 ## 实验室局域网部署
 
-config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:8080，并将工控机任务接口限定为来自 192.168.50.120 的连接。先在两个进程的环境中设置同一个自定义的 RETAIL_ROBOT_TOKEN，再分别从各项目目录运行。
+config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:28641，并将工控机任务接口限定为来自 192.168.50.120 的连接。先在两个进程的环境中设置同一个自定义的 RETAIL_ROBOT_TOKEN，再分别从各项目目录运行。
 
     python main.py --config config.lan.yaml
 
-手机连接实验室 Wi-Fi 后打开 http://192.168.50.227:8080/。管理员入口为 http://192.168.50.227:8080/admin。防火墙如限制入站，请在服务器上允许实验室网段访问 TCP 8080。
+手机连接实验室 Wi-Fi 后打开 http://192.168.50.227:28641/。管理员入口为 http://192.168.50.227:28641/admin。防火墙如限制入站，请在服务器上允许实验室网段访问 TCP 28641。
 
 - 在 products.json 填写实测货架 station_id，取值 shelf_1、shelf_2、shelf_3。保留 null 的商品无法创建实机订单。模拟使用 config.yaml 的 mock_stations。
 - 部署时可把商品配置复制为 products.local.json，在 config.local.yaml 设置 products_file: products.local.json。这样可以独立维护实测货架和默认手臂并更新程序，程序仍会校验十二条训练指令。
@@ -54,6 +58,8 @@ config.lan.yaml 将 Web 服务绑定到服务器 192.168.50.227:8080，并将工
 - 可通过 python main.py --config config.local.yaml 启动本地配置副本。服务以单进程运行，运行态订单保存在内存中。
 
 ## 控制、日志和故障恢复
+
+默认约 1 秒未收到心跳时禁止新订单，页面提示重连。持续中断超过 15 秒显示离线。工控机重新报告空闲时，超过 robot_timeout_seconds 仍未接单的请求会被标为超时，避免网络恢复后突然执行旧订单。已接单的任务由原工控机报告结果。终态确认丢失时允许重发，服务端按任务去重。
 
 管理员的确认操作与订单 ID、当前确认窗口和站点绑定。暂停会停止任务推进并保持，现场检查后可取消本单。控制台提供运行阶段、推理请求耗时、最近事件和已接入的相机画面。
 

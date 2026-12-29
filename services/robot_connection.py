@@ -21,6 +21,12 @@ class RobotConnection:
         self.previews = {}
         self.lock = RLock()
 
+    def ready_robot(self):
+        # Stop admitting orders as soon as a sync request is overdue.
+        if self.robot and monotonic() - self.last_seen <= min(1.0, self.timeout):
+            return self.robot
+        return None
+
     def online_robot(self):
         if self.robot and monotonic() - self.last_seen <= self.timeout:
             return self.robot
@@ -41,12 +47,6 @@ class RobotConnection:
                                       or packet["simulation"] != task["simulation"]):
                 raise TaskError("活动订单期间不能切换运行模式")
 
-            self.robot = {k: packet[k] for k in ("worker_id", "navigation_mode", "simulation",
-                                                  "available", "detail")}
-            self.last_seen = monotonic()
-            if "previews" in packet:
-                self.previews = self._decode_previews(packet["previews"])
-
             reply = {"protocol_version": PROTOCOL_VERSION, "assignment": None, "controls": [],
                      "terminal_ack": None, "accepted": True}
             if report:
@@ -64,25 +64,40 @@ class RobotConnection:
                 if report["phase"] in TERMINAL:
                     reply["terminal_ack"] = report["task_id"]
             elif self.tasks.active and task["phase"] == "QUEUED":
-                reply["assignment"] = self.tasks.assignment()
+                if monotonic() - task["started_clock"] > self.timeout:
+                    # A worker reporting idle never took ownership of the stale order.
+                    self.tasks.expire_unclaimed()
+                elif packet["available"]:
+                    reply["assignment"] = self.tasks.assignment()
             elif self.tasks.active:
                 reply["accepted"] = False
+                return reply
 
+            if not current or current["worker_id"] != worker_id:
+                self.previews = {}
+            self.robot = {k: packet[k] for k in ("worker_id", "navigation_mode", "simulation",
+                                                  "available", "detail")}
+            self.last_seen = monotonic()
+            if "previews" in packet:
+                self.previews = self._decode_previews(packet["previews"])
             if self.tasks.active:
                 reply["controls"] = list(task["controls"])
             return reply
 
     def status(self, admin=False):
         with self.lock:
-            robot = self.online_robot()
+            robot = self.ready_robot()
+            age = round(monotonic() - self.last_seen, 1) if self.robot else None
             data = {
                 "connected": robot is not None,
+                "reconnecting": robot is None and age is not None and age <= max(15, self.timeout),
                 "available": bool(robot and robot["available"] and not self.tasks.active),
-                "simulation": robot["simulation"] if robot else None,
+                "simulation": self.robot["simulation"] if self.robot else None,
                 "task": self.tasks.customer_task(),
             }
             if admin:
                 data["robot"] = self.robot
+                data["last_sync_seconds"] = age
                 data["task"] = self.tasks.admin_task()
                 data["cameras"] = [name for name in CAMERAS if robot and name in self.previews]
             return data
@@ -90,7 +105,7 @@ class RobotConnection:
     def control(self, task_id, command, gate_id, station_id):
         with self.lock:
             task = self.tasks.task
-            if not self.online_robot() or not self.tasks.active or task["task_id"] != task_id:
+            if not self.ready_robot() or not self.tasks.active or task["task_id"] != task_id:
                 raise TaskError("当前任务已结束、变更，或机器人未连接。")
             if command in CONFIRMATIONS:
                 wait = task.get("wait")
@@ -125,4 +140,4 @@ class RobotConnection:
 
     def camera(self, name):
         with self.lock:
-            return self.previews.get(name) if self.online_robot() else None
+            return self.previews.get(name) if self.ready_robot() else None

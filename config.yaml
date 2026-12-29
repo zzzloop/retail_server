@@ -1,5 +1,5 @@
 host: "0.0.0.0"
-port: 8080
+port: 28641
 llm_mode: mock
 robot_timeout_seconds: 3.0
 robot_token: "local-demo-robot"  # 默认令牌只接受回环连接。跨机器部署时双方使用新令牌。
@@ -8,7 +8,7 @@ admin_password: null              # null 时启动生成临时口令，并打印
 records_file: "records/orders.jsonl"
 
 qwen:
-  url: "http://127.0.0.1:8001/v1/chat/completions"
+  url: "http://127.0.0.1:28642/v1/chat/completions"
   model: "Qwen3-4B"
   timeout_seconds: 20
   api_key_env: "RETAIL_QWEN_API_KEY"

@@ -42,8 +42,10 @@ function notice(node, value, error = false) {
 function connection(data) {
   const node = $("#connection");
   const active = data.task && !terminal.has(data.task.phase);
-  node.dataset.state = data.connected ? "online" : "offline";
-  let label = "机器人离线";
+  node.dataset.state = data.connected ? "online" : data.reconnecting ? "waiting" : "offline";
+  let label = data.reconnecting ? "机器人重连中" : "机器人离线";
+  if (data.reconnecting && data.last_sync_seconds != null) label += " · " + data.last_sync_seconds + " 秒";
+  if (data.webUnavailable) label = "网页连接中断";
   if (data.connected) {
     label = data.available ? "机器人可接单" : active ? "机器人执行中" : "机器人在线 · 暂不可接单";
     if (data.simulation) label += " · 模拟";
@@ -56,7 +58,7 @@ function poll(path, render) {
     try {
       render(await api(path));
     } catch {
-      render({ connected: false, available: false });
+      render({ connected: false, available: false, webUnavailable: true });
     } finally {
       setTimeout(refresh, 1000);
     }

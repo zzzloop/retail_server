@@ -1,0 +1,57 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from services.robot_connection import PROTOCOL_VERSION, RobotConnection
+from services.task_manager import TaskError, TaskManager, load_products
+
+
+class ConnectionTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.records = Path(tmp.name) / "orders.jsonl"
+        products = load_products(Path(__file__).resolve().parents[1] / "products.json")
+        self.tasks = TaskManager(products, dict.fromkeys(products, "shelf_1"), self.records)
+        self.link = RobotConnection(self.tasks, 3.0)
+        self.packet = {"worker_id": "mock-robot", "protocol_version": PROTOCOL_VERSION,
+                       "navigation_mode": "mock", "simulation": True, "available": True,
+                       "detail": "可接单", "task": None}
+        self.link.sync(self.packet)
+
+    def test_wifi_outage_and_late_unclaimed_order(self):
+        self.tasks.create("chips_blue", "蓝色薯片", self.link.ready_robot())
+        self.link.last_seen -= 10
+        self.tasks.task["started_clock"] -= 10
+        state = self.link.status(admin=True)
+        self.assertTrue(state["reconnecting"])
+        self.assertFalse(state["connected"] or state["available"])
+        self.assertIsNone(self.link.sync(self.packet)["assignment"])
+        self.assertEqual(self.link.status()["task"]["phase"], "FAILED")
+        self.assertTrue(self.link.status()["available"])
+        self.assertFalse(json.loads(self.records.read_text(encoding="utf-8"))["success"])
+
+    def test_replayed_result_after_lost_ack_is_recorded_once(self):
+        order = self.tasks.create("chips_blue", "蓝色薯片", self.link.ready_robot())
+        assignment = self.link.sync(self.packet)["assignment"]
+        result = {"task_id": order["task_id"], "phase": "DONE", "arm": assignment["arm"],
+                  "prompt_sent": assignment["prompt"], "step": 5, "message": "完成", "sequence": 5}
+        packet = dict(self.packet, available=False, task=result)
+        self.link.sync(packet)
+        self.link.last_seen -= 10
+        self.assertEqual(self.link.sync(packet)["terminal_ack"], order["task_id"])
+        self.assertEqual(len(self.records.read_text(encoding="utf-8").splitlines()), 1)
+        self.assertIsNone(self.link.sync(self.packet)["assignment"])
+        self.assertTrue(self.link.status()["available"])
+
+    def test_outage_blocks_new_orders_and_old_camera_frames(self):
+        self.link.previews["head"] = b"stale"
+        self.link.last_seen -= 1.2
+        self.assertIsNone(self.link.camera("head"))
+        with self.assertRaises(TaskError):
+            self.tasks.create("chips_blue", "蓝色薯片", self.link.ready_robot())
+        self.link.last_seen -= 15
+        self.assertFalse(self.link.status()["reconnecting"])
+        self.link.sync(self.packet)
+        self.assertIsNone(self.link.camera("head"))

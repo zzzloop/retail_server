@@ -1,5 +1,5 @@
 host: "192.168.50.227"
-port: 8080
+port: 28641
 llm_mode: mock
 robot_timeout_seconds: 3.0
 robot_allowed_ip: "192.168.50.120"
@@ -9,7 +9,7 @@ admin_password: null
 records_file: "records/orders.jsonl"
 
 qwen:
-  url: "http://127.0.0.1:8001/v1/chat/completions"
+  url: "http://127.0.0.1:28642/v1/chat/completions"
   model: "Qwen3-4B"
   timeout_seconds: 20
   api_key_env: "RETAIL_QWEN_API_KEY"

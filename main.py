@@ -1,4 +1,5 @@
 import argparse
+import json
 import os
 import secrets
 import socket
@@ -150,7 +151,7 @@ def create_app(config):
         if body.quantity != 1:
             raise HTTPException(422, "当前每单只支持一件商品。")
         with connection.lock:
-            robot = connection.online_robot()
+            robot = connection.ready_robot()
             if manager.active:
                 raise TaskError("机器人正在执行订单，请稍后再试。")
             if not robot or not robot["available"]:
@@ -162,7 +163,7 @@ def create_app(config):
             raise HTTPException(status_code, {"message": str(exc), "code": exc.code}) from exc
         with connection.lock:
             original = text or catalog.get(intent.product_id, {}).get("name", "")
-            return manager.create(intent.product_id, original, connection.online_robot(), intent.arm)
+            return manager.create(intent.product_id, original, connection.ready_robot(), intent.arm)
 
     @app.get("/api/admin/status", dependencies=[Depends(admin_auth)])
     def admin_status(response: Response):
@@ -210,8 +211,21 @@ def print_addresses(host, port):
 def main():
     parser = argparse.ArgumentParser(description="启动机器人零售服务器")
     parser.add_argument("--config", type=Path, default=ROOT / "config.yaml")
+    parser.add_argument("--check-qwen", metavar="订单内容", help="单次调用配置的真实 Qwen 服务，只显示解析结果")
     args = parser.parse_args()
     config = yaml.safe_load(args.config.read_text(encoding="utf-8"))
+    if args.check_qwen is not None:
+        catalog = load_products(ROOT / config.get("products_file", "products.json"))
+        try:
+            intent = QwenLLM(config["qwen"], catalog).parse(args.check_qwen)
+        except IntentError as exc:
+            cause = f" ({exc.__cause__})" if exc.__cause__ else ""
+            parser.exit(1, f"{config['qwen']['url']} {exc.code}: {exc}{cause}\n")
+        product = catalog[intent.product_id]
+        arm = intent.arm or product["default_arm"]
+        print(json.dumps({"model": config["qwen"]["model"], "product_id": intent.product_id,
+                          "arm": arm, "prompt": product["prompts"][arm]}, ensure_ascii=False))
+        return
     app = create_app(config)
     print_addresses(config["host"], config["port"])
     if app.state.generated_admin_password:
