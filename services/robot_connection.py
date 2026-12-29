@@ -4,11 +4,21 @@ from threading import RLock
 from time import monotonic
 from uuid import uuid4
 
-from .task_manager import STATIONARY_MODES, TERMINAL, TaskError, utc_now
+from .task_manager import BPX_MOTION_MODES, STATIONARY_MODES, TERMINAL, TaskError, utc_now
 
 
 CAMERAS = ("head", "left_wrist", "right_wrist")
 CONFIRMATIONS = {"confirm_arrival", "confirm_inference", "confirm_bpx_pick", "confirm_pick", "confirm_handover"}
+CONFIRMATIONS.update({"confirm_bpx_shelf", "confirm_bpx_counter", "confirm_bpx_place"})
+DELIVERY_TRANSITIONS = {
+    ("QUEUED", "WAITING_OPERATOR"): None,
+    ("WAITING_OPERATOR", "BPX_WAIT_SHELF"): "confirm_bpx_pick",
+    ("BPX_WAIT_SHELF", "BPX_START_POSE"): "confirm_bpx_shelf",
+    ("BPX_START_POSE", "VLA_PICK"): None,
+    ("VLA_PICK", "BPX_WAIT_COUNTER"): None,
+    ("BPX_WAIT_COUNTER", "VLA_PLACE"): "confirm_bpx_counter",
+    ("VLA_PLACE", "DONE"): "confirm_bpx_place",
+}
 PROTOCOL_VERSION = 2
 
 
@@ -62,6 +72,25 @@ class RobotConnection:
             return
         raise TaskError("BPX 实机订单阶段或确认与当前任务不一致。")
 
+    def _check_delivery_report(self, task, report):
+        phase = report["phase"]
+        transition = (task["phase"], phase)
+        if phase in {"FAILED", "CANCELLED"} or phase == task["phase"]:
+            return
+        if transition not in DELIVERY_TRANSITIONS:
+            raise TaskError("BPX 送货订单的阶段跳转无效。")
+        gate = DELIVERY_TRANSITIONS[transition]
+        if gate and not self._confirmed(task, report, gate):
+            raise TaskError("当前阶段缺少管理员确认。")
+        if phase == "BPX_WAIT_COUNTER":
+            verified = report.get("pick_verification") == "stable_feedback" or self._confirmed(task, report, "confirm_pick")
+            if not (verified and report.get("grasp_held") and (report.get("policy_commands") or 0) > 0
+                    and report["prompt_sent"] == task["prompt"] and report.get("action_shape") == [30, 23]):
+                raise TaskError("抓取结束前需要有效动作、抓取判定和持物保持。")
+        if phase == "DONE" and not (report.get("hold_sent") and (report.get("place_commands") or 0) > 0
+                                    and report.get("place_prompt_sent") == task["place_prompt"]):
+            raise TaskError("放置结束前需要有效放置动作和保持回执。")
+
     def sync(self, packet):
         if packet["protocol_version"] != PROTOCOL_VERSION:
             raise TaskError("工控机协议版本不匹配，请更新服务器和工控机到支持左右臂的版本")
@@ -91,6 +120,8 @@ class RobotConnection:
                 if (report["arm"] != task["arm"] or sent not in (None, task["prompt"])
                         or (report["phase"] == "DONE" and sent is None)):
                     raise TaskError("工控机上报的手臂或抓取指令与订单不一致")
+                if report.get("place_prompt_sent") not in (None, task.get("place_prompt")):
+                    raise TaskError("工控机上报的放置指令与订单不一致")
                 if task["navigation_mode"] == "fixed" and task["phase"] not in TERMINAL:
                     phase = report["phase"]
                     if phase not in TERMINAL | {"WAITING_OPERATOR", "VLA_INFERENCE"}:
@@ -105,6 +136,8 @@ class RobotConnection:
                         raise TaskError("只读订单未经过确认阶段或缺少 30×23 推理结果")
                 if task["navigation_mode"] == "bpx_pick" and task["phase"] not in TERMINAL:
                     self._check_bpx_report(task, report)
+                if task["navigation_mode"] == "bpx_delivery" and task["phase"] not in TERMINAL:
+                    self._check_delivery_report(task, report)
                 self.tasks.apply(report)
                 if report["phase"] in TERMINAL:
                     reply["terminal_ack"] = report["task_id"]
@@ -163,7 +196,7 @@ class RobotConnection:
                 raise TaskError("当前任务已结束或变更。")
             stop = self._pending_stop(task)
             if command == "stop_bpx_pick":
-                if task["navigation_mode"] != "bpx_pick":
+                if task["navigation_mode"] not in BPX_MOTION_MODES:
                     raise TaskError("停止控制只适用于 BPX 实机订单。")
                 if stop:
                     return stop

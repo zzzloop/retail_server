@@ -40,13 +40,16 @@ class Report(BaseModel):
     sequence: int
     phase: Literal["NAV_TO_SHELF", "CONFIRM_BASE_STOPPED", "VLA_PICK", "VLA_INFERENCE", "BPX_START_POSE", "VERIFY_PICK",
                    "ARM_TRANSPORT_HOLD", "NAV_TO_COUNTER", "PRODUCT_HANDOVER", "DONE",
-                   "PAUSED", "FAILED", "CANCELLED", "WAITING_OPERATOR"]
+                   "PAUSED", "FAILED", "CANCELLED", "WAITING_OPERATOR", "BPX_WAIT_SHELF", "BPX_WAIT_COUNTER", "VLA_PLACE"]
     step: int = Field(ge=0, le=5)
     message: str
     target: str | None = None
     wait: dict | None = None
     error: str | None = None
     prompt_sent: str | None = None
+    place_prompt_sent: str | None = None
+    place_commands: int | None = Field(default=None, ge=0)
+    grasp_held: bool | None = None
     action_shape: list[int] | None = None
     policy_commands: int | None = Field(default=None, ge=0)
     hold_sent: bool | None = None
@@ -63,7 +66,7 @@ class Report(BaseModel):
 class RobotPacket(BaseModel):
     worker_id: str = Field(min_length=8, max_length=64)
     protocol_version: int = Field(default=1, strict=True)
-    navigation_mode: Literal["mock", "manual", "external", "fixed", "bpx_pick"]
+    navigation_mode: Literal["mock", "manual", "external", "fixed", "bpx_pick", "bpx_delivery"]
     simulation: bool
     available: bool
     detail: str = ""
@@ -79,7 +82,7 @@ class CameraPacket(BaseModel):
 class Control(BaseModel):
     task_id: str
     action: Literal["confirm_arrival", "confirm_inference", "confirm_bpx_pick", "confirm_pick", "confirm_handover",
-                    "pause", "cancel", "stop_bpx_pick"]
+                    "confirm_bpx_shelf", "confirm_bpx_counter", "confirm_bpx_place", "pause", "cancel", "stop_bpx_pick"]
     gate_id: str | None = None
     station_id: str | None = None
 

@@ -18,6 +18,7 @@ TARGETS = {
 }
 PROMPTS = {product: {arm: f"Pick up {target} with your {arm} arm." for arm in ARM_LABELS}
            for product, target in TARGETS.items()}
+PLACE_PROMPTS = {arm: f"Place the object held in your {arm} gripper on the table." for arm in ARM_LABELS}
 QUESTIONS = {
     "chips_color": "你想要哪种颜色的薯片？可选红、蓝、绿、黄。",
     "drink_type": "你想要水溶C100还是维他命饮料？",

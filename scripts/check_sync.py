@@ -200,3 +200,53 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(self.link.sync(packet)["terminal_ack"], order["task_id"])
         self.assertFalse(self.link.status(admin=True)["stop_requested"])
         self.assertFalse(json.loads(self.records.read_text(encoding="utf-8"))["success"])
+
+    def test_delivery_waits_for_both_arrivals_and_records_grasp_and_placement_separately(self):
+        worker = dict(self.packet, navigation_mode="bpx_delivery", simulation=False)
+        self.link.sync(worker)
+        order = self.tasks.create("chips_blue", "分段测试", self.link.ready_robot(), arm="right",
+                                  checkpoint="pi05_bpx_cf_ours/run/49999")
+        assignment = self.link.sync(worker)["assignment"]
+        self.assertEqual(assignment["place_prompt"], "Place the object held in your right gripper on the table.")
+        task_id = order["task_id"]
+        report = {"task_id": task_id, "arm": "right", "prompt_sent": None, "sequence": 0,
+                  "phase": "WAITING_OPERATOR", "step": 0, "message": "wait", "ack_controls": []}
+
+        def send(phase, **fields):
+            report.update(phase=phase, sequence=report["sequence"] + 1, **fields)
+            return self.link.sync(dict(worker, task=report))
+
+        def gate(action, station):
+            return {"command": action, "gate_id": action + "-gate", "station_id": station}
+
+        def confirm(wait):
+            command = self.link.control(task_id, wait["command"], wait["gate_id"], wait["station_id"])
+            report["ack_controls"].append(command["command_id"])
+
+        accept = gate("confirm_bpx_pick", "fixed")
+        shelf = gate("confirm_bpx_shelf", "shelf")
+        counter = gate("confirm_bpx_counter", "counter")
+        place = gate("confirm_bpx_place", "counter")
+        send("WAITING_OPERATOR", wait=accept)
+        confirm(accept)
+        send("BPX_WAIT_SHELF", wait=shelf)
+        with self.assertRaises(TaskError):
+            send("BPX_START_POSE", wait=None)
+        confirm(shelf)
+        send("BPX_START_POSE", wait=None)
+        send("VLA_PICK", policy_commands=10, prompt_sent=assignment["prompt"], action_shape=[30, 23])
+        send("BPX_WAIT_COUNTER", wait=counter, grasp_held=True, pick_verification="stable_feedback")
+        self.assertFalse(self.records.exists())
+        with self.assertRaises(TaskError):
+            send("VLA_PLACE", wait=None)
+        confirm(counter)
+        send("VLA_PLACE", wait=place)
+        confirm(place)
+        with self.assertRaises(TaskError):
+            send("DONE", wait=None, place_commands=3, hold_sent=True,
+                 place_prompt_sent="Place the object held in your left gripper on the table.")
+        self.assertEqual(send("DONE", place_prompt_sent=assignment["place_prompt"])["terminal_ack"], task_id)
+        record = json.loads(self.records.read_text(encoding="utf-8"))
+        self.assertEqual((record["vla_prompt"], record["place_prompt"]), (assignment["prompt"], assignment["place_prompt"]))
+        self.assertEqual((record["policy_commands"], record["place_commands"]), (10, 3))
+        self.assertTrue(record["success"])

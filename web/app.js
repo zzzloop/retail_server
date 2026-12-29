@@ -3,13 +3,15 @@
 const $ = (selector) => document.querySelector(selector);
 const terminal = new Set(["DONE", "FAILED", "CANCELLED"]);
 const arms = { left: "左臂", right: "右臂" };
-const modes = { mock: "模拟导航", manual: "人工遥控", external: "外接自动导航", fixed: "固定台架", bpx_pick: "固定台架" };
+const modes = { mock: "模拟导航", manual: "人工遥控", external: "外接自动导航", fixed: "固定台架",
+  bpx_pick: "固定台架", bpx_delivery: "手动移动 · 分段调试" };
 const stations = { counter: "前台 A", shelf_1: "货架 B1", shelf_2: "货架 B2", shelf_3: "货架 B3" };
 const phases = {
   QUEUED: "等待接单", NAV_TO_SHELF: "前往货架", CONFIRM_BASE_STOPPED: "确认底盘驻停",
   VLA_PICK: "抓取商品", VERIFY_PICK: "复核抓取结果", ARM_TRANSPORT_HOLD: "运输姿态保持",
   VLA_INFERENCE: "π0.5 只读推理",
   BPX_START_POSE: "BPX 双臂回位",
+  BPX_WAIT_SHELF: "等待手动到达货架", BPX_WAIT_COUNTER: "持物保持 · 等待返回前台", VLA_PLACE: "放置商品",
   NAV_TO_COUNTER: "返回前台", PRODUCT_HANDOVER: "交付商品", WAITING_OPERATOR: "等待操作员",
   PAUSED: "已暂停", DONE: "已完成", FAILED: "失败", CANCELLED: "已取消",
 };
@@ -70,7 +72,7 @@ function poll(path, render) {
 
 function progress(task) {
   put($("#task-item"), task?.product_name || "暂无订单");
-  const stationary = ["fixed", "bpx_pick"].includes(task?.navigation_mode);
+  const stationary = ["fixed", "bpx_pick", "bpx_delivery"].includes(task?.navigation_mode);
   $("#steps").hidden = stationary;
   document.querySelectorAll("#steps li").forEach((li, i) => {
     const step = task?.step || 0;
@@ -300,6 +302,7 @@ function modelPanel() {
     if (data.simulation) meta.push("当前订单使用模拟抓取");
     if (data.robot?.navigation_mode === "fixed") meta.push("实机观测 · 只读推理");
     if (data.robot?.navigation_mode === "bpx_pick") meta.push("固定台架 · 单臂实机抓取");
+    if (data.robot?.navigation_mode === "bpx_delivery") meta.push("分段调试 · 单臂抓取和放置");
     if (model.order_active) meta.push("订单结束后可切换");
     put($("#policy-meta"), meta.join(" · "));
     notice($("#policy-error"), model.error, true);
@@ -320,6 +323,7 @@ function admin() {
   function updateButtons() {
     const task = latest.task;
     const mode = task?.navigation_mode || latest.robot?.navigation_mode;
+    const bpxMotion = mode === "bpx_pick" || mode === "bpx_delivery";
     const active = task && !terminal.has(task.phase);
     const stopping = latest.stop_requested || stopTaskId === task?.task_id;
     const currentKey = task ? task.task_id + "/" + task.phase + "/" + (task.wait?.gate_id || "") : "";
@@ -327,15 +331,19 @@ function admin() {
       const action = button.dataset.control;
       if (action.startsWith("confirm_")) {
         if (mode === "fixed") button.hidden = action !== "confirm_inference";
-        else if (mode === "bpx_pick") button.hidden = !["confirm_bpx_pick", "confirm_pick"].includes(action);
-        else button.hidden = ["confirm_inference", "confirm_bpx_pick"].includes(action);
-        if (action === "confirm_pick") put(button, mode === "bpx_pick" ? "确认抓稳并停止策略" : "确认抓取及撤离");
+        else if (bpxMotion) button.hidden = action !== task?.wait?.command;
+        else button.hidden = action === "confirm_inference" || action.startsWith("confirm_bpx_");
+        if (action === "confirm_bpx_pick") put(button, mode === "bpx_delivery" ? "确认接单" : "启动策略控制");
+        if (action === "confirm_pick") {
+          put(button, mode === "bpx_delivery" ? "人工确认抓稳并保持" :
+            mode === "bpx_pick" ? "确认抓稳并停止策略" : "确认抓取及撤离");
+        }
       } else if (action === "stop_bpx_pick") {
-        button.hidden = mode !== "bpx_pick";
+        button.hidden = !bpxMotion;
         button.disabled = !active || stopPending || stopping;
         continue;
       } else {
-        button.hidden = mode === "bpx_pick";
+        button.hidden = bpxMotion;
       }
       const ready = action === "pause" ? task?.phase !== "PAUSED" :
         action === "cancel" || action === "stop_bpx_pick" || task?.wait?.command === action;
@@ -444,20 +452,22 @@ function admin() {
       stopTaskId = "";
       notice(output, task.message, task.phase === "FAILED" || task.hold_sent === false);
     }
-    const bpxPick = task?.navigation_mode === "bpx_pick";
+    const bpxPick = ["bpx_pick", "bpx_delivery"].includes(task?.navigation_mode);
     const vla = task?.inference_ms || [];
     put($("#robot-mode"), data.robot?.navigation_mode === "fixed" ? "实机只读" :
       (data.robot ? (data.robot.simulation ? "模拟" : "实机") : "—"));
     put($("#nav-mode"), modes[data.robot?.navigation_mode] || "—");
     put($("#admin-product"), task?.product_name || "—");
     const station = task?.target || task?.station_id;
-    put($("#station"), station === "fixed" ? "固定台架" : (stations[station] || "—"));
+    put($("#station"), station === "fixed" ? "固定台架" : station === "shelf" ? "货架" : (stations[station] || "—"));
     put($("#phase"), phases[task?.phase] || "待机");
     put($("#admin-arm"), arms[task?.arm] || "—");
-    put($("#prompt"), task?.prompt || "—");
+    const placing = task?.place_prompt && ["VLA_PLACE", "DONE"].includes(task.phase);
+    put($("#prompt"), (placing ? task.place_prompt : task?.prompt) || "—");
     const timing = vla.length ? vla.at(-1).toFixed(0) + " / " +
       (vla.reduce((total, value) => total + value, 0) / vla.length).toFixed(0) + " ms" : "—";
-    put($("#timing"), bpxPick && task.policy_commands != null ? timing + " · 策略命令 " + task.policy_commands : timing);
+    const commandCount = placing ? task.place_commands : task?.policy_commands;
+    put($("#timing"), bpxPick && commandCount != null ? timing + " · 策略命令 " + commandCount : timing);
     put($("#gate-detail"), task?.wait?.label || "当前无待确认操作。");
     const robotDetail = data.robot?.detail;
     const diagnostic = robotDetail?.startsWith("BPX 只读") ? robotDetail : "";
