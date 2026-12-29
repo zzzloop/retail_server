@@ -158,6 +158,8 @@ class RobotConnection:
                     raise TaskError("确认的站点与当前目标不一致。")
             elif command == "pause" and task["phase"] == "PAUSED":
                 raise TaskError("机器人已暂停。")
+            elif command == "stop_bpx_pick" and task["navigation_mode"] != "bpx_pick":
+                raise TaskError("停止控制只适用于 BPX 实机订单。")
 
             for pending in task["controls"]:
                 if pending["action"] == command and pending["gate_id"] == gate_id:

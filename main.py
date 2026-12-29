@@ -74,7 +74,7 @@ class RobotPacket(BaseModel):
 class Control(BaseModel):
     task_id: str
     action: Literal["confirm_arrival", "confirm_inference", "confirm_bpx_pick", "confirm_pick", "confirm_handover",
-                    "pause", "cancel"]
+                    "pause", "cancel", "stop_bpx_pick"]
     gate_id: str | None = None
     station_id: str | None = None
 

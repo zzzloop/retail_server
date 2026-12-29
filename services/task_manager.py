@@ -10,7 +10,6 @@ from .llm import ARM_LABELS, PROMPTS
 
 TERMINAL = {"DONE", "FAILED", "CANCELLED"}
 SHELVES = {"shelf_1", "shelf_2", "shelf_3"}
-BPX_CHECKPOINT = "pi05_bpx_cf_ours/bpx_quad_diff_fm_bs4_v004/49999"
 STATIONARY_MODES = {"fixed", "bpx_pick"}
 logger = logging.getLogger(__name__)
 
@@ -61,7 +60,7 @@ class TaskManager:
     def model_matches(robot, checkpoint):
         mode = robot["navigation_mode"]
         if mode == "bpx_pick":
-            return checkpoint == BPX_CHECKPOINT and not robot["simulation"]
+            return bool(checkpoint and checkpoint.startswith("pi05_bpx_")) and not robot["simulation"]
         return mode != "fixed" or (bool(checkpoint) and not robot["simulation"])
 
     def create(self, product_id, original, robot, arm=None, checkpoint=None):
@@ -75,13 +74,9 @@ class TaskManager:
         mode = robot["navigation_mode"]
         fixed = mode in STATIONARY_MODES
         if not self.model_matches(robot, checkpoint):
-            raise TaskError("请选择并启动当前模式要求的 π0.5 检查点。BPX 实机测试要求 49999。")
-        if mode == "bpx_pick":
-            if product_id != "chips_blue" or arm not in (None, "left"):
-                raise TaskError("本轮台架实机测试只接左臂抓蓝色薯片的订单。", 422)
-            arm = "left"
+            raise TaskError("请在管理员页启动与当前模式兼容的 π0.5 检查点。")
         if arm is None:
-            arm = product["default_arm"]
+            arm = "left" if mode == "bpx_pick" else product["default_arm"]
         if arm not in ARM_LABELS:
             raise TaskError("请选择机器人左臂或右臂。", 422)
         simulation = robot["simulation"]

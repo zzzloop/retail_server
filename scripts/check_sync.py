@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from main import create_app
 from services.robot_connection import PROTOCOL_VERSION, RobotConnection
-from services.task_manager import BPX_CHECKPOINT, TaskError, TaskManager, load_products
+from services.task_manager import TaskError, TaskManager, load_products
 
 
 class ConnectionTests(unittest.TestCase):
@@ -107,21 +107,19 @@ class ConnectionTests(unittest.TestCase):
         record = json.loads(self.records.read_text(encoding="utf-8"))
         self.assertEqual((record["run_type"], record["action_shape"]), ("real_inference", [30, 23]))
 
-    def test_bpx_real_order_uses_49999_and_requires_start_and_finish_confirmations(self):
+    def test_bpx_real_order_uses_selected_arm_and_requires_start_and_finish_confirmations(self):
         bench = dict(self.packet, navigation_mode="bpx_pick", simulation=False)
         self.link.sync(bench)
-        for product, arm, checkpoint in (("chips_red", None, BPX_CHECKPOINT),
-                                         ("chips_blue", "right", BPX_CHECKPOINT),
-                                         ("chips_blue", None, "other/checkpoint/40000")):
-            with self.assertRaises(TaskError):
-                self.tasks.create(product, "台架", self.link.ready_robot(), arm=arm, checkpoint=checkpoint)
-        order = self.tasks.create("chips_blue", "台架", self.link.ready_robot(), checkpoint=BPX_CHECKPOINT)
+        with self.assertRaises(TaskError):
+            self.tasks.create("chips_red", "台架", self.link.ready_robot(), checkpoint="other/checkpoint/40000")
+        checkpoint = "pi05_bpx_full_low_mem/test_run/30000"
+        order = self.tasks.create("chips_red", "台架", self.link.ready_robot(), arm="right", checkpoint=checkpoint)
         task_id = order["task_id"]
         assignment = self.link.sync(bench)["assignment"]
-        self.assertEqual((assignment["arm"], assignment["checkpoint"]), ("left", BPX_CHECKPOINT))
+        self.assertEqual((assignment["arm"], assignment["checkpoint"]), ("right", checkpoint))
         start = {"command": "confirm_bpx_pick", "gate_id": "start", "station_id": "fixed"}
         finish = {"command": "confirm_pick", "gate_id": "finish", "station_id": "fixed"}
-        report = {"task_id": task_id, "arm": "left", "prompt_sent": None, "sequence": 1,
+        report = {"task_id": task_id, "arm": "right", "prompt_sent": None, "sequence": 1,
                   "phase": "WAITING_OPERATOR", "step": 0, "message": "wait", "wait": start}
         self.link.sync(dict(bench, task=report))
         report.update(phase="BPX_START_POSE", sequence=2, wait=None)
@@ -145,3 +143,21 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(self.link.sync(dict(bench, task=report))["terminal_ack"], task_id)
         record = json.loads(self.records.read_text(encoding="utf-8"))
         self.assertEqual((record["run_type"], record["hold_sent"], record["policy_commands"]), ("real", True, 4))
+
+    def test_bpx_stop_is_dispatched_without_a_confirmation_gate(self):
+        bench = dict(self.packet, navigation_mode="bpx_pick", simulation=False)
+        self.link.sync(bench)
+        order = self.tasks.create("chips_red", "台架", self.link.ready_robot(),
+                                  checkpoint="pi05_bpx_full_low_mem/test_run/30000")
+        assignment = self.link.sync(bench)["assignment"]
+        self.assertEqual(assignment["arm"], "left")
+        report = {"task_id": order["task_id"], "arm": "left", "sequence": 1,
+                  "phase": "WAITING_OPERATOR", "step": 0, "message": "wait", "prompt_sent": None,
+                  "wait": {"command": "confirm_bpx_pick", "gate_id": "start", "station_id": "fixed"}}
+        packet = dict(bench, task=report)
+        self.link.sync(packet)
+        stop = self.link.control(order["task_id"], "stop_bpx_pick", None, None)
+        self.assertEqual(self.link.sync(packet)["controls"], [stop])
+        report.update(phase="CANCELLED", sequence=2, wait=None, ack_controls=[stop["command_id"]])
+        self.assertEqual(self.link.sync(packet)["terminal_ack"], order["task_id"])
+        self.assertFalse(json.loads(self.records.read_text(encoding="utf-8"))["success"])

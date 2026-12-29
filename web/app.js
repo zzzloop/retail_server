@@ -299,7 +299,7 @@ function modelPanel() {
     const meta = ["GPU " + model.devices, "显存比例 " + Math.round(model.fraction * 100) + "%", "端口 " + model.port];
     if (data.simulation) meta.push("当前订单使用模拟抓取");
     if (data.robot?.navigation_mode === "fixed") meta.push("实机观测 · 只读推理");
-    if (data.robot?.navigation_mode === "bpx_pick") meta.push("固定台架 · 左臂实机抓取");
+    if (data.robot?.navigation_mode === "bpx_pick") meta.push("固定台架 · 单臂实机抓取");
     if (model.order_active) meta.push("订单结束后可切换");
     put($("#policy-meta"), meta.join(" · "));
     notice($("#policy-error"), model.error, true);
@@ -317,19 +317,23 @@ function admin() {
 
   function updateButtons() {
     const task = latest.task;
+    const mode = task?.navigation_mode || latest.robot?.navigation_mode;
     const active = latest.connected && task && !terminal.has(task.phase);
     const currentKey = task ? task.task_id + "/" + task.phase + "/" + (task.wait?.gate_id || "") : "";
     for (const button of controls) {
       const action = button.dataset.control;
       if (action.startsWith("confirm_")) {
-        const mode = task?.navigation_mode || latest.robot?.navigation_mode;
         if (mode === "fixed") button.hidden = action !== "confirm_inference";
         else if (mode === "bpx_pick") button.hidden = !["confirm_bpx_pick", "confirm_pick"].includes(action);
         else button.hidden = ["confirm_inference", "confirm_bpx_pick"].includes(action);
         if (action === "confirm_pick") put(button, mode === "bpx_pick" ? "确认抓稳并停止策略" : "确认抓取及撤离");
+      } else if (action === "stop_bpx_pick") {
+        button.hidden = mode !== "bpx_pick";
+      } else {
+        button.hidden = mode === "bpx_pick";
       }
       const ready = action === "pause" ? task?.phase !== "PAUSED" :
-        action === "cancel" || task?.wait?.command === action;
+        action === "cancel" || action === "stop_bpx_pick" || task?.wait?.command === action;
       button.disabled = !active || !ready || pending || dispatched === currentKey + "/" + action;
     }
   }
@@ -340,7 +344,7 @@ function admin() {
       if (!task || button.disabled) return;
       const action = button.dataset.control;
       const gate = action.startsWith("confirm_") ? task.wait : null;
-      if (["confirm_inference", "confirm_bpx_pick"].includes(action) && !window.confirm(gate.label)) return;
+      if (action === "confirm_inference" && !window.confirm(gate.label)) return;
       pending = true;
       updateButtons();
       try {
