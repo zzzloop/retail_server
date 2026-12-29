@@ -311,6 +311,8 @@ function admin() {
   const showModel = modelPanel();
   let latest = {};
   let pending = false;
+  let stopPending = false;
+  let stopTaskId = "";
   let dispatched = "";
   const controls = [...document.querySelectorAll("[data-control]")];
   const output = $("#control-notice");
@@ -318,7 +320,8 @@ function admin() {
   function updateButtons() {
     const task = latest.task;
     const mode = task?.navigation_mode || latest.robot?.navigation_mode;
-    const active = latest.connected && task && !terminal.has(task.phase);
+    const active = task && !terminal.has(task.phase);
+    const stopping = latest.stop_requested || stopTaskId === task?.task_id;
     const currentKey = task ? task.task_id + "/" + task.phase + "/" + (task.wait?.gate_id || "") : "";
     for (const button of controls) {
       const action = button.dataset.control;
@@ -329,12 +332,15 @@ function admin() {
         if (action === "confirm_pick") put(button, mode === "bpx_pick" ? "确认抓稳并停止策略" : "确认抓取及撤离");
       } else if (action === "stop_bpx_pick") {
         button.hidden = mode !== "bpx_pick";
+        button.disabled = !active || stopPending || stopping;
+        continue;
       } else {
         button.hidden = mode === "bpx_pick";
       }
       const ready = action === "pause" ? task?.phase !== "PAUSED" :
         action === "cancel" || action === "stop_bpx_pick" || task?.wait?.command === action;
-      button.disabled = !active || !ready || pending || dispatched === currentKey + "/" + action;
+      button.disabled = !active || !latest.connected || !ready || pending || stopPending || stopping ||
+        dispatched === currentKey + "/" + action;
     }
   }
 
@@ -343,9 +349,11 @@ function admin() {
       const task = latest.task;
       if (!task || button.disabled) return;
       const action = button.dataset.control;
+      const isStop = action === "stop_bpx_pick";
       const gate = action.startsWith("confirm_") ? task.wait : null;
       if (action === "confirm_inference" && !window.confirm(gate.label)) return;
-      pending = true;
+      if (isStop) stopPending = true;
+      else pending = true;
       updateButtons();
       try {
         await api("api/admin/control", {
@@ -353,12 +361,20 @@ function admin() {
           headers: { "Content-Type": "application/json", "X-Retail-Admin": "1" },
           body: JSON.stringify({ task_id: task.task_id, action, gate_id: gate?.gate_id, station_id: gate?.station_id }),
         });
-        dispatched = task.task_id + "/" + task.phase + "/" + (task.wait?.gate_id || "") + "/" + action;
-        notice(output, "指令已提交，等待工控机处理。");
+        if (isStop) {
+          stopTaskId = task.task_id;
+          notice(output, "已请求停止控制，等待工控机确认。");
+        } else if (!stopPending && stopTaskId !== task.task_id) {
+          dispatched = task.task_id + "/" + task.phase + "/" + (task.wait?.gate_id || "") + "/" + action;
+          notice(output, "指令已提交，等待工控机处理。");
+        }
       } catch (error) {
-        notice(output, error.message, true);
+        if (isStop || (!stopPending && stopTaskId !== task.task_id)) {
+          notice(output, error.message, true);
+        }
       } finally {
-        pending = false;
+        if (isStop) stopPending = false;
+        else pending = false;
         updateButtons();
       }
     });
@@ -368,8 +384,52 @@ function admin() {
   for (const box of cameraFrames) {
     const image = box.querySelector("img");
     const label = box.querySelector("span");
+    let etag = "";
+    let imageUrl = "";
     image.addEventListener("load", () => { image.hidden = false; label.hidden = true; });
     image.addEventListener("error", () => { image.hidden = true; label.hidden = false; });
+
+    function clearCamera() {
+      if (imageUrl) URL.revokeObjectURL(imageUrl);
+      imageUrl = etag = "";
+      image.removeAttribute("src");
+      image.hidden = true;
+      label.hidden = false;
+    }
+
+    async function refreshCamera() {
+      const started = performance.now();
+      const name = box.dataset.camera;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 700);
+      try {
+        if (document.hidden) return;
+        if (!latest.cameras?.includes(name)) {
+          clearCamera();
+          return;
+        }
+        const response = await fetch("api/admin/cameras/" + name, {
+          cache: "no-store", headers: { "If-None-Match": etag }, signal: controller.signal,
+        });
+        if (response.status === 304) return;
+        if (!response.ok) {
+          clearCamera();
+          return;
+        }
+        const next = URL.createObjectURL(await response.blob());
+        const previous = imageUrl;
+        imageUrl = image.src = next;
+        etag = response.headers.get("ETag") || "";
+        if (previous) URL.revokeObjectURL(previous);
+      } catch {
+        clearCamera();
+      } finally {
+        clearTimeout(timeout);
+        setTimeout(refreshCamera, Math.max(0, 100 - (performance.now() - started)));
+      }
+    }
+
+    refreshCamera();
   }
   let logKey = "";
   poll("api/admin/status", (data) => {
@@ -377,6 +437,13 @@ function admin() {
     connection(data);
     showModel(data);
     const task = data.task;
+    if (data.stop_requested) {
+      stopTaskId = task.task_id;
+      notice(output, "已请求停止控制，等待工控机确认。");
+    } else if (task && stopTaskId === task.task_id && terminal.has(task.phase)) {
+      stopTaskId = "";
+      notice(output, task.message, task.phase === "FAILED" || task.hold_sent === false);
+    }
     const bpxPick = task?.navigation_mode === "bpx_pick";
     const vla = task?.inference_ms || [];
     put($("#robot-mode"), data.robot?.navigation_mode === "fixed" ? "实机只读" :
@@ -417,17 +484,6 @@ function admin() {
         logs.push(empty);
       }
       $("#logs").replaceChildren(...logs);
-    }
-    for (const box of cameraFrames) {
-      const name = box.dataset.camera;
-      const image = box.querySelector("img");
-      if (data.cameras?.includes(name)) {
-        image.src = "api/admin/cameras/" + name + "?at=" + Date.now();
-      } else {
-        image.removeAttribute("src");
-        image.hidden = true;
-        box.querySelector("span").hidden = false;
-      }
     }
     updateButtons();
   });

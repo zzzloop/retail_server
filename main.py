@@ -71,6 +71,11 @@ class RobotPacket(BaseModel):
     previews: dict[str, str] = Field(default_factory=dict)
 
 
+class CameraPacket(BaseModel):
+    worker_id: str = Field(min_length=8, max_length=64)
+    previews: dict[Literal["head", "left_wrist", "right_wrist"], str]
+
+
 class Control(BaseModel):
     task_id: str
     action: Literal["confirm_arrival", "confirm_inference", "confirm_bpx_pick", "confirm_pick", "confirm_handover",
@@ -274,11 +279,20 @@ def create_app(config):
         return connection.control(body.task_id, body.action, body.gate_id, body.station_id)
 
     @app.get("/api/admin/cameras/{name}", dependencies=[Depends(admin_auth)])
-    def camera(name: str):
-        data = connection.camera(name)
+    def camera(name: str, if_none_match: Annotated[str, Header()] = ""):
+        data, revision = connection.camera_frame(name)
         if data is None:
             raise HTTPException(404, "当前无相机预览")
-        return Response(data, media_type="image/jpeg", headers=NO_CACHE)
+        etag = f'"{revision}"'
+        headers = {**NO_CACHE, "ETag": etag}
+        if if_none_match == etag:
+            return Response(status_code=304, headers=headers)
+        return Response(data, media_type="image/jpeg", headers=headers)
+
+    @app.post("/api/robot/previews", status_code=204, dependencies=[Depends(robot_auth)])
+    def upload_previews(body: CameraPacket):
+        connection.upload_previews(body.worker_id, body.previews)
+        return Response(status_code=204)
 
     @app.post("/api/robot/sync", dependencies=[Depends(robot_auth)])
     def sync(body: RobotPacket):

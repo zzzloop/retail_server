@@ -19,6 +19,9 @@ class RobotConnection:
         self.robot = None
         self.last_seen = 0.0
         self.previews = {}
+        self.preview_versions = {}
+        self.preview_until = 0.0
+        self.preview_revision = 0
         self.lock = RLock()
 
     def ready_robot(self):
@@ -121,9 +124,11 @@ class RobotConnection:
                                                   "available", "detail")}
             self.last_seen = monotonic()
             if "previews" in packet:
-                self.previews = self._decode_previews(packet["previews"])
+                self._set_previews(self._decode_previews(packet["previews"]), lifetime=2.0)
             if self.tasks.active:
-                reply["controls"] = list(task["controls"])
+                stop = self._pending_stop(task)
+                # The original BPX worker also handles this gate-free cancel command.
+                reply["controls"] = [dict(stop, action="cancel")] if stop else list(task["controls"])
             return reply
 
     def status(self, admin=False):
@@ -142,14 +147,31 @@ class RobotConnection:
                 data["robot"] = self.robot
                 data["last_sync_seconds"] = age
                 data["task"] = self.tasks.admin_task()
-                data["cameras"] = [name for name in CAMERAS if robot and name in self.previews]
+                data["stop_requested"] = bool(self.tasks.active and self._pending_stop(self.tasks.task))
+                data["cameras"] = [name for name in CAMERAS if name in self._live_previews()]
             return data
+
+    @staticmethod
+    def _pending_stop(task):
+        return next((control for control in task["controls"] if control["action"] == "stop_bpx_pick"), None)
 
     def control(self, task_id, command, gate_id, station_id):
         with self.lock:
+            self.expire_stationary_if_offline()
             task = self.tasks.task
-            if not self.ready_robot() or not self.tasks.active or task["task_id"] != task_id:
-                raise TaskError("当前任务已结束、变更，或机器人未连接。")
+            if not self.tasks.active or task["task_id"] != task_id:
+                raise TaskError("当前任务已结束或变更。")
+            stop = self._pending_stop(task)
+            if command == "stop_bpx_pick":
+                if task["navigation_mode"] != "bpx_pick":
+                    raise TaskError("停止控制只适用于 BPX 实机订单。")
+                if stop:
+                    return stop
+                gate_id = station_id = None
+            elif stop:
+                raise TaskError("正在等待工控机停止控制。")
+            elif not self.ready_robot():
+                raise TaskError("机器人未连接。")
             if command in CONFIRMATIONS:
                 wait = task.get("wait")
                 if not wait or command != wait["command"] or gate_id != wait["gate_id"]:
@@ -158,8 +180,6 @@ class RobotConnection:
                     raise TaskError("确认的站点与当前目标不一致。")
             elif command == "pause" and task["phase"] == "PAUSED":
                 raise TaskError("机器人已暂停。")
-            elif command == "stop_bpx_pick" and task["navigation_mode"] != "bpx_pick":
-                raise TaskError("停止控制只适用于 BPX 实机订单。")
 
             for pending in task["controls"]:
                 if pending["action"] == command and pending["gate_id"] == gate_id:
@@ -183,6 +203,31 @@ class RobotConnection:
                 result[name] = data
         return result
 
-    def camera(self, name):
+    def _set_previews(self, previews, lifetime):
+        self.preview_revision += 1
+        self.preview_versions = {
+            name: self.preview_versions[name] if frame == self.previews.get(name) else self.preview_revision
+            for name, frame in previews.items()
+        }
+        self.previews = previews
+        self.preview_until = monotonic() + lifetime
+
+    def upload_previews(self, worker_id, previews):
+        frames = self._decode_previews(previews)
         with self.lock:
-            return self.previews.get(name) if self.ready_robot() else None
+            robot = self.ready_robot()
+            if not robot or robot["worker_id"] != worker_id:
+                raise TaskError("预览上传需要当前工控机的有效心跳。")
+            self._set_previews(frames, lifetime=0.75)
+
+    def _live_previews(self):
+        if self.ready_robot() and monotonic() < self.preview_until:
+            return self.previews
+        return {}
+
+    def camera_frame(self, name):
+        with self.lock:
+            return self._live_previews().get(name), self.preview_versions.get(name)
+
+    def camera(self, name):
+        return self.camera_frame(name)[0]

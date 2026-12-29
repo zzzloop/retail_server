@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from base64 import b64encode
 from pathlib import Path
 from unittest.mock import patch
 
@@ -46,6 +47,36 @@ class ConnectionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             create_app(dict(config, robot_allowed_ip=None))
 
+    def test_camera_upload_is_independent_of_heartbeat_and_admin_fetch_is_conditional(self):
+        config = yaml.safe_load((Path(__file__).resolve().parents[1] / "config.lan.yaml").read_text(encoding="utf-8"))
+        config.update(admin_password="preview-test", records_file=str(self.records))
+        app = create_app(config)
+
+        async def from_worker(scope, receive, send):
+            await app(dict(scope, client=(config["robot_allowed_ip"], 50000)), receive, send)
+
+        client = TestClient(from_worker)
+        admin = (config["admin_user"], os.getenv("RETAIL_ADMIN_PASSWORD") or "preview-test")
+        camera = "/api/admin/cameras/head"
+        upload = "/api/robot/previews"
+        first = b"\xff\xd8first\xff\xd9"
+        second = b"\xff\xd8second\xff\xd9"
+        packet = {"worker_id": self.packet["worker_id"], "previews": {"head": b64encode(first).decode()}}
+        self.assertEqual(client.post(upload, json=packet).status_code, 409)
+        self.assertEqual(client.post("/api/robot/sync", json=self.packet).status_code, 200)
+        self.assertEqual(client.post(upload, json=dict(packet, worker_id="another-worker")).status_code, 409)
+        self.assertEqual(client.post(upload, json=packet).status_code, 204)
+        self.assertEqual(client.get(camera).status_code, 401)
+        response = client.get(camera, auth=admin)
+        self.assertEqual(response.content, first)
+        headers = {"If-None-Match": response.headers["etag"]}
+        self.assertEqual(client.get(camera, headers=headers, auth=admin).status_code, 304)
+        packet["previews"]["head"] = b64encode(second).decode()
+        self.assertEqual(client.post(upload, json=packet).status_code, 204)
+        self.assertEqual(client.get(camera, headers=headers, auth=admin).content, second)
+        self.assertEqual(client.post(upload, json=dict(packet, previews={})).status_code, 204)
+        self.assertEqual(client.get(camera, auth=admin).status_code, 404)
+
     def test_wifi_outage_and_late_unclaimed_order(self):
         self.tasks.create("chips_blue", "蓝色薯片", self.link.ready_robot())
         self.link.last_seen -= 10
@@ -72,7 +103,8 @@ class ConnectionTests(unittest.TestCase):
         self.assertTrue(self.link.status()["available"])
 
     def test_outage_blocks_new_orders_and_old_camera_frames(self):
-        self.link.previews["head"] = b"stale"
+        self.link.upload_previews(self.packet["worker_id"], {"head": b64encode(b"\xff\xd8first\xff\xd9").decode()})
+        self.assertIsNotNone(self.link.camera("head"))
         self.link.last_seen -= 1.2
         self.assertIsNone(self.link.camera("head"))
         with self.assertRaises(TaskError):
@@ -156,8 +188,15 @@ class ConnectionTests(unittest.TestCase):
                   "wait": {"command": "confirm_bpx_pick", "gate_id": "start", "station_id": "fixed"}}
         packet = dict(bench, task=report)
         self.link.sync(packet)
+        start = self.link.control(order["task_id"], "confirm_bpx_pick", "start", "fixed")
+        self.link.last_seen -= 1.1
         stop = self.link.control(order["task_id"], "stop_bpx_pick", None, None)
-        self.assertEqual(self.link.sync(packet)["controls"], [stop])
+        self.assertTrue(self.link.status(admin=True)["stop_requested"])
+        self.assertEqual(self.link.sync(packet)["controls"], [dict(stop, action="cancel")])
+        self.assertNotEqual(start["command_id"], stop["command_id"])
+        with self.assertRaises(TaskError):
+            self.link.control(order["task_id"], "confirm_bpx_pick", "start", "fixed")
         report.update(phase="CANCELLED", sequence=2, wait=None, ack_controls=[stop["command_id"]])
         self.assertEqual(self.link.sync(packet)["terminal_ack"], order["task_id"])
+        self.assertFalse(self.link.status(admin=True)["stop_requested"])
         self.assertFalse(json.loads(self.records.read_text(encoding="utf-8"))["success"])
