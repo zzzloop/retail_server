@@ -91,6 +91,19 @@ class PolicyTests(unittest.TestCase):
                 with self.assertRaises(TaskError):
                     service.request(key)
 
+    def test_log_preserves_handshake_and_errors_after_repeated_health_checks(self):
+        records = self.root / "records"
+        records.mkdir()
+        opened = "INFO:openpi.serving.websocket_policy_server:Connection from IPC opened"
+        failed = "INFO:websockets.server:connection rejected (400 Bad Request)"
+        health = "INFO:websockets.server:connection rejected (200 OK)\n"
+        (records / "openpi.log").write_text(f"{opened}\n{failed}\n" + health * 240, encoding="utf-8")
+        auth = ("admin", os.getenv("RETAIL_ADMIN_PASSWORD") or "testing")
+        with TestClient(create_app(self.config)) as web:
+            response = web.get("/api/admin/openpi/log", auth=auth)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["log"].splitlines(), [opened, failed])
+
     def test_admin_lifecycle_and_rollback(self):
         auth = ("admin", os.getenv("RETAIL_ADMIN_PASSWORD") or "testing")
         url = "/api/admin/openpi"

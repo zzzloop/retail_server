@@ -242,8 +242,20 @@ def create_app(config):
         response.headers.update(NO_CACHE)
         try:
             with policy.log.open("rb") as log:
-                log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
-                return {"log": log.read().decode("utf-8", errors="replace")}
+                end = log.seek(0, os.SEEK_END)
+                start = max(0, end - 128 * 1024)
+                log.seek(max(0, start - 1))
+                if start and log.read(1) != b"\n":
+                    log.readline(end - start)
+                lines = log.read(end - log.tell()).splitlines(keepends=True)
+                # This is the expected HTTP response to our /healthz check.
+                health_line = b"INFO:websockets.server:connection rejected (200 OK)"
+                tail = b"".join(line for line in lines if line.rstrip() != health_line)
+                if len(tail) > 8192:
+                    tail = tail[-8192:]
+                    _, _, rest = tail.partition(b"\n")
+                    tail = rest or tail
+                return {"log": tail.decode("utf-8", errors="replace")}
         except FileNotFoundError:
             return {"log": ""}
 

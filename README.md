@@ -42,6 +42,8 @@ Qwen 输出 product_id、quantity、arm 和可选的 clarification。执行侧�
 
 有活动订单时禁止更换或停止模型，切换期间暂停接单。切换失败会尝试恢复原模型。在管理员页查看进程日志或服务器的 records/openpi.log。正常关闭 Web 进程时会关闭它启动的推理服务。外部控制台或命令行启动的服务仍由原启动处管理，切换前应先结束其他客户端的策略执行并从原启动处停止服务。工控机以 mock 模式运行时，下单仍使用模拟抓取。
 
+OpenPI 通过同一个端口响应 HTTP `/healthz` 和 WebSocket 推理。正常探活在原始日志中可能显示 `connection rejected (200 OK)`。管理员页过滤这类探活日志并保留实际握手、错误及预热记录。管理员页显示「已就绪」表示服务端预热和探活已通过，工控机还需独立确认 WebSocket 和 ROS 传感器状态。
+
 首次联调可以先用已有 BPX OpenPI 环境在服务器完成单次离线前向检查。传入完整的 checkpoint 步数目录，如 `…/pi05_bpx_cf_ours/<实验名>/49999`。脚本默认使用 ~/zzk_data/openpi-bpx-pi05-finetune/.venv/bin/python，项目在别处时可用 --openpi-root 指定。它从目录推断策略配置，以合成的三路图像、关节状态和固定蓝色薯片左臂指令检查 30×23 维有限输出，打印结果后退出。实际抓取能力要用现场观测另行验证。
 
     python scripts/check_pi05.py /path/to/checkpoint/step
