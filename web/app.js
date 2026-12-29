@@ -370,7 +370,9 @@ function admin() {
     put($("#timing"), vla.length ? vla.at(-1).toFixed(0) + " / " +
       (vla.reduce((total, value) => total + value, 0) / vla.length).toFixed(0) + " ms" : "—");
     put($("#gate-detail"), task?.wait?.label || "当前无待确认操作。");
-    notice($("#phase-detail"), task?.record_error || task?.error || task?.message || data.robot?.detail,
+    const robotDetail = data.robot?.detail;
+    const diagnostic = robotDetail?.startsWith("BPX 只读") ? robotDetail : "";
+    notice($("#phase-detail"), diagnostic || task?.record_error || task?.error || task?.message || robotDetail,
       Boolean(task?.error || task?.record_error));
     const key = (task?.task_id || "") + "/" + (task?.sequence ?? "");
     if (key !== logKey) {
