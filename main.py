@@ -38,7 +38,7 @@ class Report(BaseModel):
     task_id: str
     arm: Literal["left", "right"] | None = None
     sequence: int
-    phase: Literal["NAV_TO_SHELF", "CONFIRM_BASE_STOPPED", "VLA_PICK", "VERIFY_PICK",
+    phase: Literal["NAV_TO_SHELF", "CONFIRM_BASE_STOPPED", "VLA_PICK", "VLA_INFERENCE", "VERIFY_PICK",
                    "ARM_TRANSPORT_HOLD", "NAV_TO_COUNTER", "PRODUCT_HANDOVER", "DONE",
                    "PAUSED", "FAILED", "CANCELLED", "WAITING_OPERATOR"]
     step: int = Field(ge=0, le=5)
@@ -47,6 +47,7 @@ class Report(BaseModel):
     wait: dict | None = None
     error: str | None = None
     prompt_sent: str | None = None
+    action_shape: list[int] | None = None
     pick_started_at: str | None = None
     pick_ended_at: str | None = None
     pick_verification: str | None = None
@@ -60,7 +61,7 @@ class Report(BaseModel):
 class RobotPacket(BaseModel):
     worker_id: str = Field(min_length=8, max_length=64)
     protocol_version: int = Field(default=1, strict=True)
-    navigation_mode: Literal["mock", "manual", "external"]
+    navigation_mode: Literal["mock", "manual", "external", "fixed"]
     simulation: bool
     available: bool
     detail: str = ""
@@ -70,7 +71,7 @@ class RobotPacket(BaseModel):
 
 class Control(BaseModel):
     task_id: str
-    action: Literal["confirm_arrival", "confirm_pick", "confirm_handover", "pause", "cancel"]
+    action: Literal["confirm_arrival", "confirm_inference", "confirm_pick", "confirm_handover", "pause", "cancel"]
     gate_id: str | None = None
     station_id: str | None = None
 
@@ -183,6 +184,9 @@ def create_app(config):
                 data["openpi"]["order_active"] = manager.active
             if data["available"] and not policy.allows_order(data["simulation"]):
                 data["available"] = False
+            robot = connection.ready_robot()
+            if data["available"] and robot["navigation_mode"] == "fixed" and not policy.status()["current"]:
+                data["available"] = False
             return data
 
     @app.post("/api/orders", status_code=201)
@@ -193,6 +197,7 @@ def create_app(config):
         if body.quantity != 1:
             raise HTTPException(422, "当前每单只支持一件商品。")
         with connection.lock:
+            connection.expire_inference_if_offline()
             robot = connection.ready_robot()
             if manager.active:
                 raise TaskError("机器人正在执行订单，请稍后再试。")

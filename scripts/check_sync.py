@@ -81,3 +81,28 @@ class ConnectionTests(unittest.TestCase):
         self.assertFalse(self.link.status()["reconnecting"])
         self.link.sync(self.packet)
         self.assertIsNone(self.link.camera("head"))
+
+    def test_fixed_inference_requires_the_current_admin_gate(self):
+        fixed = dict(self.packet, navigation_mode="fixed", simulation=False)
+        self.link.sync(fixed)
+        with self.assertRaises(TaskError):
+            self.tasks.create("chips_blue", "蓝色薯片", self.link.ready_robot())
+        order = self.tasks.create("chips_blue", "蓝色薯片", self.link.ready_robot(), checkpoint="bpxtest/first/49999")
+        assignment = self.link.sync(fixed)["assignment"]
+        self.assertEqual(assignment["station_id"], "fixed")
+        wait = {"command": "confirm_inference", "gate_id": "current", "station_id": "fixed"}
+        report = {"task_id": order["task_id"], "arm": assignment["arm"], "sequence": 1,
+                  "phase": "WAITING_OPERATOR", "step": 0, "message": "wait", "wait": wait, "prompt_sent": None}
+        self.link.sync(dict(fixed, task=report))
+        with self.assertRaises(TaskError):
+            self.link.control(order["task_id"], "confirm_inference", "old", "fixed")
+        report.update(phase="VLA_INFERENCE", sequence=2, wait=None)
+        with self.assertRaises(TaskError):
+            self.link.sync(dict(fixed, task=report))
+        command = self.link.control(order["task_id"], "confirm_inference", "current", "fixed")
+        report["ack_controls"] = [command["command_id"]]
+        self.link.sync(dict(fixed, task=report))
+        report.update(phase="DONE", sequence=3, prompt_sent=assignment["prompt"], action_shape=[30, 23])
+        self.assertEqual(self.link.sync(dict(fixed, task=report))["terminal_ack"], order["task_id"])
+        record = json.loads(self.records.read_text(encoding="utf-8"))
+        self.assertEqual((record["run_type"], record["action_shape"]), ("real_inference", [30, 23]))

@@ -44,6 +44,8 @@ Qwen 输出 product_id、quantity、arm 和可选的 clarification。执行侧�
 
 OpenPI 通过同一个端口响应 HTTP `/healthz` 和 WebSocket 推理。正常探活在原始日志中可能显示 `connection rejected (200 OK)`。管理员页过滤这类探活日志并保留实际握手、错误及预热记录。管理员页显示「已就绪」表示服务端预热和探活已通过，工控机还需独立确认 WebSocket 和 ROS 传感器状态。
 
+工控机使用 `check_bpx.py --order-inference` 时，顾客订单进入只读推理流程。管理员点「确认开始只读推理」后，工控机调用当前已加载的 π0.5。记录类型为 `real_inference`，包含检查点、订单指令、预测形状与耗时。订单完成表示本次推理通过。原 BPX 控制台可保持策略停用。
+
 首次联调可以先用已有 BPX OpenPI 环境在服务器完成单次离线前向检查。传入完整的 checkpoint 步数目录，如 `…/pi05_bpx_cf_ours/<实验名>/49999`。脚本默认使用 ~/zzk_data/openpi-bpx-pi05-finetune/.venv/bin/python，项目在别处时可用 --openpi-root 指定。它从目录推断策略配置，以合成的三路图像、关节状态和固定蓝色薯片左臂指令检查 30×23 维有限输出，打印结果后退出。实际抓取能力要用现场观测另行验证。
 
     python scripts/check_pi05.py /path/to/checkpoint/step

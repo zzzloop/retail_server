@@ -63,12 +63,15 @@ class TaskManager:
         product = self.products.get(product_id)
         if not product:
             raise TaskError("所选商品不在菜单中。", 422)
+        fixed = robot["navigation_mode"] == "fixed"
+        if fixed and (robot["simulation"] or not checkpoint):
+            raise TaskError("请在管理员页启动 π0.5 检查点后再进行只读推理。")
         if arm is None:
             arm = product["default_arm"]
         if arm not in ARM_LABELS:
             raise TaskError("请选择机器人左臂或右臂。", 422)
         simulation = robot["simulation"]
-        station_id = self.mock_stations[product_id] if simulation else product["station_id"]
+        station_id = "fixed" if fixed else (self.mock_stations[product_id] if simulation else product["station_id"])
         if station_id is None:
             raise TaskError("该商品尚未配置真实货架，暂时无法下单。")
         self.task = {
@@ -102,7 +105,7 @@ class TaskManager:
         if self.task is None:
             return None
         return {k: self.task[k] for k in ("task_id", "created_at", "product_id", "product_name",
-                                          "arm", "phase", "step", "message")}
+                                          "arm", "phase", "step", "message", "navigation_mode")}
 
     def admin_task(self):
         if self.task is None:
@@ -115,6 +118,13 @@ class TaskManager:
         message = "等待工控机接单超时，订单已失效，请重新下单。"
         self.apply({"phase": "FAILED", "sequence": 0, "step": 0, "message": message,
                     "error": message, "events": self.task["events"] + [{"at": utc_now(), "message": message}]})
+
+    def expire_inference(self):
+        task = self.task
+        message = "工控机离线，只读推理订单已失效。"
+        self.apply({**task, "phase": "FAILED", "sequence": task["sequence"] + 1, "wait": None,
+                    "message": message, "error": message,
+                    "events": task["events"] + [{"at": utc_now(), "message": message}]})
 
     def apply(self, report):
         task = self.task
@@ -129,7 +139,9 @@ class TaskManager:
                 "arm": task["arm"],
                 "checkpoint": task.get("checkpoint"),
                 "vla_prompt": report.get("prompt_sent"), "navigation_mode": task["navigation_mode"],
-                "run_type": "simulation" if task["simulation"] else "real",
+                "run_type": ("real_inference" if task["navigation_mode"] == "fixed"
+                             else ("simulation" if task["simulation"] else "real")),
+                "action_shape": report.get("action_shape"),
                 "pick_started_at": report.get("pick_started_at"),
                 "pick_ended_at": report.get("pick_ended_at"),
                 "inference_ms": report.get("inference_ms", []),
@@ -152,7 +164,7 @@ class TaskManager:
             task["controls"].clear()
         for key in ("phase", "step", "message", "sequence", "wait", "target", "inference_ms",
                     "operator_actions", "pick_verification", "events", "error", "prompt_sent",
-                    "pick_started_at", "pick_ended_at", "safe_recovered"):
+                    "pick_started_at", "pick_ended_at", "safe_recovered", "action_shape"):
             if key in report:
                 task[key] = report[key]
         acknowledged = set(report.get("ack_controls", []))

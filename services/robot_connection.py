@@ -8,7 +8,7 @@ from .task_manager import TERMINAL, TaskError, utc_now
 
 
 CAMERAS = ("head", "left_wrist", "right_wrist")
-CONFIRMATIONS = {"confirm_arrival", "confirm_pick", "confirm_handover"}
+CONFIRMATIONS = {"confirm_arrival", "confirm_inference", "confirm_pick", "confirm_handover"}
 PROTOCOL_VERSION = 2
 
 
@@ -32,10 +32,15 @@ class RobotConnection:
             return self.robot
         return None
 
+    def expire_inference_if_offline(self):
+        if self.tasks.active and self.tasks.task["navigation_mode"] == "fixed" and self.online_robot() is None:
+            self.tasks.expire_inference()
+
     def sync(self, packet):
         if packet["protocol_version"] != PROTOCOL_VERSION:
             raise TaskError("工控机协议版本不匹配，请更新服务器和工控机到支持左右臂的版本")
         with self.lock:
+            self.expire_inference_if_offline()
             worker_id = packet["worker_id"]
             report = packet["task"]
             task = self.tasks.task
@@ -60,6 +65,18 @@ class RobotConnection:
                 if (report["arm"] != task["arm"] or sent not in (None, task["prompt"])
                         or (report["phase"] == "DONE" and sent is None)):
                     raise TaskError("工控机上报的手臂或抓取指令与订单不一致")
+                if task["navigation_mode"] == "fixed" and task["phase"] not in TERMINAL:
+                    phase = report["phase"]
+                    if phase not in TERMINAL | {"WAITING_OPERATOR", "VLA_INFERENCE"}:
+                        raise TaskError("只读订单不支持当前任务阶段")
+                    if phase == "VLA_INFERENCE" and task["phase"] != phase:
+                        wait = task.get("wait") or {}
+                        if not any(control["action"] == "confirm_inference"
+                                   and control["command_id"] in report.get("ack_controls", [])
+                                   and control["gate_id"] == wait.get("gate_id") for control in task["controls"]):
+                            raise TaskError("只读订单缺少管理员确认")
+                    if phase == "DONE" and (task["phase"] != "VLA_INFERENCE" or report.get("action_shape") != [30, 23]):
+                        raise TaskError("只读订单未经过确认阶段或缺少 30×23 推理结果")
                 self.tasks.apply(report)
                 if report["phase"] in TERMINAL:
                     reply["terminal_ack"] = report["task_id"]
@@ -86,6 +103,7 @@ class RobotConnection:
 
     def status(self, admin=False):
         with self.lock:
+            self.expire_inference_if_offline()
             robot = self.ready_robot()
             age = round(monotonic() - self.last_seen, 1) if self.robot else None
             data = {
