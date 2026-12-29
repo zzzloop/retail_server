@@ -46,6 +46,8 @@ OpenPI 通过同一个端口响应 HTTP `/healthz` 和 WebSocket 推理。正常
 
 工控机使用 `check_bpx.py --order-inference` 时，顾客订单进入只读推理流程。管理员点「确认开始只读推理」后，工控机调用当前已加载的 π0.5。记录类型为 `real_inference`，包含检查点、订单指令、预测形状与耗时。订单完成表示本次推理通过。原 BPX 控制台可保持策略停用。
 
+工控机改用 `bpx_execution.py --base-secured` 时，管理员页显示固定台架实机抓取。该模式限定 49999 与蓝色薯片左臂订单。管理员确认后先由原 BPX 节点回位，再执行抓取，页面显示策略命令计数。管理员确认抓稳后发送保持目标，记录按实机任务保存，抓取结果由操作员判定。
+
 首次联调可以先用已有 BPX OpenPI 环境在服务器完成单次离线前向检查。传入完整的 checkpoint 步数目录，如 `…/pi05_bpx_cf_ours/<实验名>/49999`。脚本默认使用 ~/zzk_data/openpi-bpx-pi05-finetune/.venv/bin/python，项目在别处时可用 --openpi-root 指定。它从目录推断策略配置，以合成的三路图像、关节状态和固定蓝色薯片左臂指令检查 30×23 维有限输出，打印结果后退出。实际抓取能力要用现场观测另行验证。
 
     python scripts/check_pi05.py /path/to/checkpoint/step

@@ -10,6 +10,8 @@ from .llm import ARM_LABELS, PROMPTS
 
 TERMINAL = {"DONE", "FAILED", "CANCELLED"}
 SHELVES = {"shelf_1", "shelf_2", "shelf_3"}
+BPX_CHECKPOINT = "pi05_bpx_cf_ours/bpx_quad_diff_fm_bs4_v004/49999"
+STATIONARY_MODES = {"fixed", "bpx_pick"}
 logger = logging.getLogger(__name__)
 
 
@@ -55,6 +57,13 @@ class TaskManager:
     def active(self):
         return self.task is not None and self.task["phase"] not in TERMINAL
 
+    @staticmethod
+    def model_matches(robot, checkpoint):
+        mode = robot["navigation_mode"]
+        if mode == "bpx_pick":
+            return checkpoint == BPX_CHECKPOINT and not robot["simulation"]
+        return mode != "fixed" or (bool(checkpoint) and not robot["simulation"])
+
     def create(self, product_id, original, robot, arm=None, checkpoint=None):
         if self.active:
             raise TaskError("机器人正在执行订单，请稍后再试。")
@@ -63,9 +72,14 @@ class TaskManager:
         product = self.products.get(product_id)
         if not product:
             raise TaskError("所选商品不在菜单中。", 422)
-        fixed = robot["navigation_mode"] == "fixed"
-        if fixed and (robot["simulation"] or not checkpoint):
-            raise TaskError("请在管理员页启动 π0.5 检查点后再进行只读推理。")
+        mode = robot["navigation_mode"]
+        fixed = mode in STATIONARY_MODES
+        if not self.model_matches(robot, checkpoint):
+            raise TaskError("请选择并启动当前模式要求的 π0.5 检查点。BPX 实机测试要求 49999。")
+        if mode == "bpx_pick":
+            if product_id != "chips_blue" or arm not in (None, "left"):
+                raise TaskError("本轮台架实机测试只接左臂抓蓝色薯片的订单。", 422)
+            arm = "left"
         if arm is None:
             arm = product["default_arm"]
         if arm not in ARM_LABELS:
@@ -99,7 +113,7 @@ class TaskManager:
 
     def assignment(self):
         return {k: self.task[k] for k in ("task_id", "product_id", "station_id", "arm", "prompt",
-                                          "simulation", "navigation_mode")}
+                                          "simulation", "navigation_mode", "checkpoint")}
 
     def customer_task(self):
         if self.task is None:
@@ -119,9 +133,10 @@ class TaskManager:
         self.apply({"phase": "FAILED", "sequence": 0, "step": 0, "message": message,
                     "error": message, "events": self.task["events"] + [{"at": utc_now(), "message": message}]})
 
-    def expire_inference(self):
+    def expire_stationary(self):
         task = self.task
-        message = "工控机离线，只读推理订单已失效。"
+        message = ("工控机离线，请现场核对 BPX 已停用和机械臂状态。" if task["navigation_mode"] == "bpx_pick"
+                   else "工控机离线，只读推理订单已失效。")
         self.apply({**task, "phase": "FAILED", "sequence": task["sequence"] + 1, "wait": None,
                     "message": message, "error": message,
                     "events": task["events"] + [{"at": utc_now(), "message": message}]})
@@ -142,6 +157,8 @@ class TaskManager:
                 "run_type": ("real_inference" if task["navigation_mode"] == "fixed"
                              else ("simulation" if task["simulation"] else "real")),
                 "action_shape": report.get("action_shape"),
+                "policy_commands": report.get("policy_commands"),
+                "hold_sent": report.get("hold_sent"),
                 "pick_started_at": report.get("pick_started_at"),
                 "pick_ended_at": report.get("pick_ended_at"),
                 "inference_ms": report.get("inference_ms", []),
@@ -164,7 +181,7 @@ class TaskManager:
             task["controls"].clear()
         for key in ("phase", "step", "message", "sequence", "wait", "target", "inference_ms",
                     "operator_actions", "pick_verification", "events", "error", "prompt_sent",
-                    "pick_started_at", "pick_ended_at", "safe_recovered", "action_shape"):
+                    "pick_started_at", "pick_ended_at", "safe_recovered", "action_shape", "policy_commands", "hold_sent"):
             if key in report:
                 task[key] = report[key]
         acknowledged = set(report.get("ack_controls", []))

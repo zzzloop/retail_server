@@ -3,12 +3,13 @@
 const $ = (selector) => document.querySelector(selector);
 const terminal = new Set(["DONE", "FAILED", "CANCELLED"]);
 const arms = { left: "左臂", right: "右臂" };
-const modes = { mock: "模拟导航", manual: "人工遥控", external: "外接自动导航", fixed: "固定台架" };
+const modes = { mock: "模拟导航", manual: "人工遥控", external: "外接自动导航", fixed: "固定台架", bpx_pick: "固定台架" };
 const stations = { counter: "前台 A", shelf_1: "货架 B1", shelf_2: "货架 B2", shelf_3: "货架 B3" };
 const phases = {
   QUEUED: "等待接单", NAV_TO_SHELF: "前往货架", CONFIRM_BASE_STOPPED: "确认底盘驻停",
   VLA_PICK: "抓取商品", VERIFY_PICK: "复核抓取结果", ARM_TRANSPORT_HOLD: "运输姿态保持",
   VLA_INFERENCE: "π0.5 只读推理",
+  BPX_START_POSE: "BPX 双臂回位",
   NAV_TO_COUNTER: "返回前台", PRODUCT_HANDOVER: "交付商品", WAITING_OPERATOR: "等待操作员",
   PAUSED: "已暂停", DONE: "已完成", FAILED: "失败", CANCELLED: "已取消",
 };
@@ -69,7 +70,8 @@ function poll(path, render) {
 
 function progress(task) {
   put($("#task-item"), task?.product_name || "暂无订单");
-  $("#steps").hidden = task?.navigation_mode === "fixed";
+  const stationary = ["fixed", "bpx_pick"].includes(task?.navigation_mode);
+  $("#steps").hidden = stationary;
   document.querySelectorAll("#steps li").forEach((li, i) => {
     const step = task?.step || 0;
     li.classList.toggle("active", step === i + 1);
@@ -79,7 +81,7 @@ function progress(task) {
   });
   const error = task?.phase === "FAILED" || task?.phase === "CANCELLED";
   const manual = task?.phase === "WAITING_OPERATOR" || task?.phase === "PAUSED";
-  const message = manual && task.navigation_mode !== "fixed" ? phases[task.phase] : task?.message;
+  const message = manual && !stationary ? phases[task.phase] : task?.message;
   notice($("#task-notice"), message, error);
 }
 
@@ -297,6 +299,7 @@ function modelPanel() {
     const meta = ["GPU " + model.devices, "显存比例 " + Math.round(model.fraction * 100) + "%", "端口 " + model.port];
     if (data.simulation) meta.push("当前订单使用模拟抓取");
     if (data.robot?.navigation_mode === "fixed") meta.push("实机观测 · 只读推理");
+    if (data.robot?.navigation_mode === "bpx_pick") meta.push("固定台架 · 左臂实机抓取");
     if (model.order_active) meta.push("订单结束后可切换");
     put($("#policy-meta"), meta.join(" · "));
     notice($("#policy-error"), model.error, true);
@@ -319,7 +322,11 @@ function admin() {
     for (const button of controls) {
       const action = button.dataset.control;
       if (action.startsWith("confirm_")) {
-        button.hidden = (action === "confirm_inference") !== (task?.navigation_mode === "fixed");
+        const mode = task?.navigation_mode || latest.robot?.navigation_mode;
+        if (mode === "fixed") button.hidden = action !== "confirm_inference";
+        else if (mode === "bpx_pick") button.hidden = !["confirm_bpx_pick", "confirm_pick"].includes(action);
+        else button.hidden = ["confirm_inference", "confirm_bpx_pick"].includes(action);
+        if (action === "confirm_pick") put(button, mode === "bpx_pick" ? "确认抓稳并停止策略" : "确认抓取及撤离");
       }
       const ready = action === "pause" ? task?.phase !== "PAUSED" :
         action === "cancel" || task?.wait?.command === action;
@@ -333,7 +340,7 @@ function admin() {
       if (!task || button.disabled) return;
       const action = button.dataset.control;
       const gate = action.startsWith("confirm_") ? task.wait : null;
-      if (action === "confirm_inference" && !window.confirm(gate.label)) return;
+      if (["confirm_inference", "confirm_bpx_pick"].includes(action) && !window.confirm(gate.label)) return;
       pending = true;
       updateButtons();
       try {
@@ -366,6 +373,7 @@ function admin() {
     connection(data);
     showModel(data);
     const task = data.task;
+    const bpxPick = task?.navigation_mode === "bpx_pick";
     const vla = task?.inference_ms || [];
     put($("#robot-mode"), data.robot?.navigation_mode === "fixed" ? "实机只读" :
       (data.robot ? (data.robot.simulation ? "模拟" : "实机") : "—"));
@@ -376,8 +384,9 @@ function admin() {
     put($("#phase"), phases[task?.phase] || "待机");
     put($("#admin-arm"), arms[task?.arm] || "—");
     put($("#prompt"), task?.prompt || "—");
-    put($("#timing"), vla.length ? vla.at(-1).toFixed(0) + " / " +
-      (vla.reduce((total, value) => total + value, 0) / vla.length).toFixed(0) + " ms" : "—");
+    const timing = vla.length ? vla.at(-1).toFixed(0) + " / " +
+      (vla.reduce((total, value) => total + value, 0) / vla.length).toFixed(0) + " ms" : "—";
+    put($("#timing"), bpxPick && task.policy_commands != null ? timing + " · 策略命令 " + task.policy_commands : timing);
     put($("#gate-detail"), task?.wait?.label || "当前无待确认操作。");
     const robotDetail = data.robot?.detail;
     const diagnostic = robotDetail?.startsWith("BPX 只读") ? robotDetail : "";

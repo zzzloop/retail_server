@@ -4,11 +4,11 @@ from threading import RLock
 from time import monotonic
 from uuid import uuid4
 
-from .task_manager import TERMINAL, TaskError, utc_now
+from .task_manager import STATIONARY_MODES, TERMINAL, TaskError, utc_now
 
 
 CAMERAS = ("head", "left_wrist", "right_wrist")
-CONFIRMATIONS = {"confirm_arrival", "confirm_inference", "confirm_pick", "confirm_handover"}
+CONFIRMATIONS = {"confirm_arrival", "confirm_inference", "confirm_bpx_pick", "confirm_pick", "confirm_handover"}
 PROTOCOL_VERSION = 2
 
 
@@ -32,15 +32,38 @@ class RobotConnection:
             return self.robot
         return None
 
-    def expire_inference_if_offline(self):
-        if self.tasks.active and self.tasks.task["navigation_mode"] == "fixed" and self.online_robot() is None:
-            self.tasks.expire_inference()
+    def expire_stationary_if_offline(self):
+        if (self.tasks.active and self.tasks.task["navigation_mode"] in STATIONARY_MODES
+                and self.online_robot() is None):
+            self.tasks.expire_stationary()
+
+    @staticmethod
+    def _confirmed(task, report, action):
+        wait = task.get("wait") or {}
+        return any(control["action"] == action and control["command_id"] in report.get("ack_controls", [])
+                   and control["gate_id"] == wait.get("gate_id") for control in task["controls"])
+
+    def _check_bpx_report(self, task, report):
+        phase, previous = report["phase"], task["phase"]
+        if phase in {"FAILED", "CANCELLED"} or phase == previous:
+            return
+        if phase == "WAITING_OPERATOR" and previous == "QUEUED":
+            return
+        if phase == "BPX_START_POSE" and previous == "WAITING_OPERATOR" and self._confirmed(task, report, "confirm_bpx_pick"):
+            return
+        if phase == "VLA_PICK" and previous == "BPX_START_POSE":
+            return
+        if (phase == "DONE" and previous == "VLA_PICK" and self._confirmed(task, report, "confirm_pick")
+                and (report.get("policy_commands") or 0) > 0 and report.get("hold_sent") is True
+                and report.get("action_shape") == [30, 23]):
+            return
+        raise TaskError("BPX 实机订单阶段或确认与当前任务不一致。")
 
     def sync(self, packet):
         if packet["protocol_version"] != PROTOCOL_VERSION:
             raise TaskError("工控机协议版本不匹配，请更新服务器和工控机到支持左右臂的版本")
         with self.lock:
-            self.expire_inference_if_offline()
+            self.expire_stationary_if_offline()
             worker_id = packet["worker_id"]
             report = packet["task"]
             task = self.tasks.task
@@ -77,6 +100,8 @@ class RobotConnection:
                             raise TaskError("只读订单缺少管理员确认")
                     if phase == "DONE" and (task["phase"] != "VLA_INFERENCE" or report.get("action_shape") != [30, 23]):
                         raise TaskError("只读订单未经过确认阶段或缺少 30×23 推理结果")
+                if task["navigation_mode"] == "bpx_pick" and task["phase"] not in TERMINAL:
+                    self._check_bpx_report(task, report)
                 self.tasks.apply(report)
                 if report["phase"] in TERMINAL:
                     reply["terminal_ack"] = report["task_id"]
@@ -103,7 +128,7 @@ class RobotConnection:
 
     def status(self, admin=False):
         with self.lock:
-            self.expire_inference_if_offline()
+            self.expire_stationary_if_offline()
             robot = self.ready_robot()
             age = round(monotonic() - self.last_seen, 1) if self.robot else None
             data = {

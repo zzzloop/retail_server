@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 
 from main import create_app
 from services.robot_connection import PROTOCOL_VERSION, RobotConnection
-from services.task_manager import TaskError, TaskManager, load_products
+from services.task_manager import BPX_CHECKPOINT, TaskError, TaskManager, load_products
 
 
 class ConnectionTests(unittest.TestCase):
@@ -106,3 +106,42 @@ class ConnectionTests(unittest.TestCase):
         self.assertEqual(self.link.sync(dict(fixed, task=report))["terminal_ack"], order["task_id"])
         record = json.loads(self.records.read_text(encoding="utf-8"))
         self.assertEqual((record["run_type"], record["action_shape"]), ("real_inference", [30, 23]))
+
+    def test_bpx_real_order_uses_49999_and_requires_start_and_finish_confirmations(self):
+        bench = dict(self.packet, navigation_mode="bpx_pick", simulation=False)
+        self.link.sync(bench)
+        for product, arm, checkpoint in (("chips_red", None, BPX_CHECKPOINT),
+                                         ("chips_blue", "right", BPX_CHECKPOINT),
+                                         ("chips_blue", None, "other/checkpoint/40000")):
+            with self.assertRaises(TaskError):
+                self.tasks.create(product, "台架", self.link.ready_robot(), arm=arm, checkpoint=checkpoint)
+        order = self.tasks.create("chips_blue", "台架", self.link.ready_robot(), checkpoint=BPX_CHECKPOINT)
+        task_id = order["task_id"]
+        assignment = self.link.sync(bench)["assignment"]
+        self.assertEqual((assignment["arm"], assignment["checkpoint"]), ("left", BPX_CHECKPOINT))
+        start = {"command": "confirm_bpx_pick", "gate_id": "start", "station_id": "fixed"}
+        finish = {"command": "confirm_pick", "gate_id": "finish", "station_id": "fixed"}
+        report = {"task_id": task_id, "arm": "left", "prompt_sent": None, "sequence": 1,
+                  "phase": "WAITING_OPERATOR", "step": 0, "message": "wait", "wait": start}
+        self.link.sync(dict(bench, task=report))
+        report.update(phase="BPX_START_POSE", sequence=2, wait=None)
+        with self.assertRaises(TaskError):
+            self.link.sync(dict(bench, task=report))
+        first = self.link.control(task_id, "confirm_bpx_pick", "start", "fixed")
+        report["ack_controls"] = [first["command_id"]]
+        self.link.sync(dict(bench, task=report))
+        report.update(phase="VLA_PICK", sequence=3, wait=finish, policy_commands=4, action_shape=[30, 23],
+                      prompt_sent=assignment["prompt"])
+        self.link.sync(dict(bench, task=report))
+        report.update(phase="DONE", sequence=4, wait=None, hold_sent=True)
+        with self.assertRaises(TaskError):
+            self.link.sync(dict(bench, task=report))
+        last = self.link.control(task_id, "confirm_pick", "finish", "fixed")
+        report["ack_controls"].append(last["command_id"])
+        report["hold_sent"] = False
+        with self.assertRaises(TaskError):
+            self.link.sync(dict(bench, task=report))
+        report["hold_sent"] = True
+        self.assertEqual(self.link.sync(dict(bench, task=report))["terminal_ack"], task_id)
+        record = json.loads(self.records.read_text(encoding="utf-8"))
+        self.assertEqual((record["run_type"], record["hold_sent"], record["policy_commands"]), ("real", True, 4))
